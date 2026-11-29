@@ -403,7 +403,7 @@ class ProfileDock(QgsDockWidget):
         self._plot = ProfilePlot(splitter)
         self._plot.set_empty_text(EMPTY_TEXT)
         self._list = QTreeWidget(splitter)
-        self._list.setHeaderLabels(["Series", "Pixel", "Held at", "Valid"])
+        self._list.setHeaderLabels(["Series", "Pixel", "Slice", "Valid"])
         self._list.setRootIsDecorated(False)
         self._list.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self._list.itemChanged.connect(self._on_item_changed)

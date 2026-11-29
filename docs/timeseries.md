@@ -32,7 +32,7 @@ that message does not stop the read.
 ## What is read
 
 The other axes stay where the layer's sliders are when you pick, and the list under
-the plot says where (**Held at**, for example `sensor=2`). Values are read at full
+the plot says where (**Slice**, for example `sensor=2`). Values are read at full
 resolution, like Identify, with scale factors applied; nodata steps leave a gap in
 the line. A time axis is spaced by date, so a gap in acquisitions shows as one; a
 numeric axis is spaced by value; other axes, such as sensor names, step evenly.
