@@ -34,6 +34,34 @@ def reader_config() -> ReaderConfig:
     return ReaderConfig(bilinear_validity=bilinear_validity())
 
 
+# ----------------------------------------------------------------- plot series
+#: Which layers the map's right-click *Show Series* menu offers: "selected" (those
+#: selected in the Layers panel), "visible" (those drawn on the map) or "all"
+#: (every datacube layer in the project).
+PLOT_SERIES_LAYERS_KEY = f"{_PREFIX}/plot_series/layers"
+#: How the layers that remain are laid out: "joint" (all of them in one list) or
+#: "per-variable" (a variable's name first, then the choices for it).
+PLOT_SERIES_LEVELS_KEY = f"{_PREFIX}/plot_series/levels"
+
+PLOT_SERIES_LAYERS = ("selected", "visible", "all")
+PLOT_SERIES_LEVELS = ("joint", "per-variable")
+DEFAULT_PLOT_SERIES_LAYERS = "visible"
+DEFAULT_PLOT_SERIES_LEVELS = "joint"
+
+
+def plot_series_layers() -> str:
+    return _choice(PLOT_SERIES_LAYERS_KEY, PLOT_SERIES_LAYERS, DEFAULT_PLOT_SERIES_LAYERS)
+
+
+def plot_series_levels() -> str:
+    return _choice(PLOT_SERIES_LEVELS_KEY, PLOT_SERIES_LEVELS, DEFAULT_PLOT_SERIES_LEVELS)
+
+
+def set_plot_series_menu(layers: str, levels: str) -> None:
+    QgsSettings().setValue(PLOT_SERIES_LAYERS_KEY, layers)
+    QgsSettings().setValue(PLOT_SERIES_LEVELS_KEY, levels)
+
+
 # ---------------------------------------------------------------- colour range
 #: How the colour range is derived: "minmax", "cumulative_cut" or "stddev".
 STRETCH_LIMITS_KEY = f"{_PREFIX}/stretch/limits"

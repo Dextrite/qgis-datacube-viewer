@@ -1,6 +1,6 @@
 """The Timeseries panel: pixel profiles picked on the map, plotted together.
 
-Right-click a datacube layer on the map, choose *Datacube Viewer: Show Timeseries*
+Right-click a datacube layer on the map, choose *Datacube Viewer: Show Series*
 and an axis, and the nearest pixel's values along that axis are added to the plot
 here, with a marker on the map in the series' colour and shape. Each pick adds to
 what is there; series are removed from the list below the plot. The *Plot Series*
@@ -63,7 +63,10 @@ from .profile_plot import MAX_SERIES, PlotSeries, ProfilePlot, draw_marker, is_d
 PROFILE_TITLE = "Datacube Timeseries"
 PROFILE_OBJECT_NAME = "DatacubeViewerTimeseriesDock"
 #: The canvas context menu entry.
-MENU_TITLE = f"{PLUGIN_NAME}: Show Timeseries"
+MENU_TITLE = f"{PLUGIN_NAME}: Show Series"
+#: What the menu calls back with: the layer, the axis name and the variable, or None
+#: for every variable of the layer.
+PickCallback = Callable[[QgsRasterLayer, str, "str | None"], None]
 EMPTY_TEXT = (
     f"Right-click a datacube layer on the map and choose “{MENU_TITLE}”, "
     "or use the Plot Series map tool. Each pixel picked is added here."
@@ -115,15 +118,37 @@ def _layer_point(layer: QgsMapLayer, point: QgsPointXY, canvas_crs) -> QgsPointX
         return None
 
 
-def layers_at(canvas, point: QgsPointXY, active: QgsMapLayer | None = None) -> list[QgsRasterLayer]:
-    """Datacube layers drawn on ``canvas`` that cover ``point`` and have an axis.
+def candidate_layers(canvas, scope: str, iface=None) -> list[QgsMapLayer]:
+    """The layers the right-click menu may offer, by the *layers* setting.
 
-    Top of the map first, with ``active`` moved to the front when it is one of
-    them: the layer someone selected is the one they most likely mean.
+    ``selected``: those selected in the Layers panel; ``visible``: those drawn on
+    ``canvas``, top first; ``all``: every layer of the project.
+    """
+    if scope == "selected":
+        view = (
+            iface.layerTreeView() if iface is not None and hasattr(iface, "layerTreeView") else None
+        )
+        return list(view.selectedLayers()) if view is not None else []
+    if scope == "all":
+        return list(QgsProject.instance().mapLayers().values())
+    return list(canvas.layers())
+
+
+def layers_at(
+    canvas,
+    point: QgsPointXY,
+    active: QgsMapLayer | None = None,
+    candidates: Sequence[QgsMapLayer] | None = None,
+) -> list[QgsRasterLayer]:
+    """Datacube layers that cover ``point`` and have an axis.
+
+    ``candidates`` are the layers to choose from, by default those drawn on
+    ``canvas``. Top of the map first, with ``active`` moved to the front when it
+    is one of them: the layer someone selected is the one they most likely mean.
     """
     crs = canvas.mapSettings().destinationCrs()
     found = []
-    for layer in canvas.layers():
+    for layer in canvas.layers() if candidates is None else candidates:
         if not profile_axes(layer):
             continue
         local = _layer_point(layer, point, crs)
@@ -135,25 +160,63 @@ def layers_at(canvas, point: QgsPointXY, active: QgsMapLayer | None = None) -> l
     return found
 
 
+def _add_axes(
+    menu: QMenu,
+    layer: QgsRasterLayer,
+    axes: Sequence[AxisInfo],
+    variable: str | None,
+    on_pick: PickCallback,
+) -> None:
+    for axis in axes:
+        action = menu.addAction(f"Along {axis.name} ({axis.size} steps)")
+        action.triggered.connect(
+            lambda _=False, lyr=layer, name=axis.name: on_pick(lyr, name, variable)
+        )
+
+
 def populate_menu(
     menu: QMenu,
     layers: Sequence[QgsRasterLayer],
-    on_pick: Callable[[QgsRasterLayer, str], None],
+    on_pick: PickCallback,
+    levels: str = "joint",
+    icon: QIcon | None = None,
 ) -> QMenu | None:
-    """Add the *Show Timeseries* submenu to ``menu``: one entry per layer and axis.
+    """Add the *Show Series* submenu to ``menu``: one entry per layer and axis.
 
-    With one layer, its axes are the entries; with several, each layer gets a
-    section. Returns the submenu, or None when no layer qualifies.
+    ``on_pick(layer, axis, variable)`` is called with ``variable`` None, meaning
+    every variable of the layer, unless ``levels`` is ``per-variable``.
+
+    ``joint``: with one layer, its axes are the entries; with several, each layer
+    gets a section. ``per-variable``: the entries are the variables' names, each
+    opening its own submenu with the axes, in a section per layer where several
+    layers hold the variable. Returns the submenu, or None when no layer qualifies.
     """
     if not layers:
         return None
     sub = menu.addMenu(MENU_TITLE)
+    if icon is not None:
+        sub.setIcon(icon)
+    if levels == "per-variable":
+        holders: dict[str, list[QgsRasterLayer]] = {}
+        for layer in layers:
+            for variable in layer.dataProvider().context.view().bands:
+                holders.setdefault(variable, []).append(layer)
+        for variable, owners in holders.items():
+            inner = sub.addMenu(variable)
+            for layer in owners:
+                axes = axes_for_bands(layer.dataProvider().context.dataset, (variable,))
+                if not axes:
+                    continue
+                if len(owners) > 1:
+                    inner.addSection(layer.name())
+                _add_axes(inner, layer, axes, variable, on_pick)
+            if inner.isEmpty():
+                sub.removeAction(inner.menuAction())
+        return sub
     for layer in layers:
         if len(layers) > 1:
             sub.addSection(layer.name())
-        for axis in profile_axes(layer):
-            action = sub.addAction(f"Along {axis.name} ({axis.size} steps)")
-            action.triggered.connect(lambda _=False, lyr=layer, name=axis.name: on_pick(lyr, name))
+        _add_axes(sub, layer, profile_axes(layer), None, on_pick)
     return sub
 
 
@@ -252,6 +315,8 @@ class _Pick:
     crs: object
     point: QgsPointXY
     axis: str
+    #: The one variable picked, or None for every variable of the layer.
+    variable: str | None = None
     keys: list[int] = field(default_factory=list)
     marker: QgsVertexMarker | None = None
 
@@ -360,11 +425,19 @@ class ProfileDock(QgsDockWidget):
         return len(self._series)
 
     # ---------------------------------------------------------------- picks
-    def pick(self, layer: QgsRasterLayer, axis: str, point: QgsPointXY, crs=None) -> bool:
+    def pick(
+        self,
+        layer: QgsRasterLayer,
+        axis: str,
+        point: QgsPointXY,
+        crs=None,
+        variable: str | None = None,
+    ) -> bool:
         """Add the pixel of ``layer`` under ``point`` along ``axis``.
 
-        ``point`` is in ``crs``, the canvas CRS by default. Returns False (and
-        says why) when nothing was started.
+        ``point`` is in ``crs``, the canvas CRS by default. ``variable`` limits the
+        read to one variable of the layer; by default every one is read. Returns
+        False (and says why) when nothing was started.
         """
         if not is_datacube_layer(layer):
             return self._say("Pick a Datacube Viewer layer.", True)
@@ -379,6 +452,10 @@ class ProfileDock(QgsDockWidget):
         if crs is None:
             crs = self._canvas.mapSettings().destinationCrs() if self._canvas else layer.crs()
         bands = tuple(layer.dataProvider().context.view().bands)
+        if variable is not None:
+            if variable not in bands:
+                return self._say(f"{layer.name()} has no variable {variable}.", True)
+            bands = (variable,)
         free = self._free_slots()
         if len(free) < len(bands):
             return self._say(
@@ -391,10 +468,12 @@ class ProfileDock(QgsDockWidget):
         indices = dict(view.indices)
         x, y = local.x(), local.y()
         number = next(self._numbers)
-        pick = _Pick(number, layer.id(), layer.name(), layer.crs(), QgsPointXY(local), axis)
+        pick = _Pick(
+            number, layer.id(), layer.name(), layer.crs(), QgsPointXY(local), axis, variable
+        )
 
         def work(progress: ReadProgress) -> tuple[PixelProfile, ...]:
-            return read_profiles(view.reader, view.bands, axis, x, y, indices, progress)
+            return read_profiles(view.reader, bands, axis, x, y, indices, progress)
 
         task = ProfileTask(
             f"{PLUGIN_NAME}: {layer.name()} along {axis}",
@@ -472,7 +551,8 @@ class ProfileDock(QgsDockWidget):
         if len(free) < len(task.profiles):
             self._say(f"The plot holds {MAX_SERIES} series. Remove some to add another.", True)
             return
-        multi = len(task.profiles) > 1
+        # A variable picked by name is labelled so, even when it is the only line.
+        multi = len(task.profiles) > 1 or pick.variable is not None
         for profile, slot in zip(task.profiles, free):
             key = next(self._keys)
             label = f"#{pick.number} {pick.layer_name}" + (

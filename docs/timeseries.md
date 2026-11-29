@@ -5,7 +5,7 @@
 ## Picking a pixel
 
 Right-click a datacube layer on the map and choose **Datacube Viewer: Show
-Timeseries**, then an axis (**Along time**, **Along sensor**, ...). The values of the
+Series**, then an axis (**Along time**, **Along sensor**, ...). The values of the
 pixel under the click, through every step of that axis, are added to the
 **Datacube Timeseries** panel, and a marker in the line's colour and shape shows the
 pixel on the map. Each pick adds another line, so you can compare places one by one.
@@ -13,6 +13,14 @@ Where several datacube layers cover the click, the menu lists each, with the sel
 layer first. The menu shows with the Pan tool and with **Plot Series** (in the toolbar
 and under **Raster → Datacube Viewer**), which also adds the pixel under a left click
 along the axis the panel is showing.
+
+Two options under **Settings → Options → Datacube Viewer → Show Series menu** shape
+the menu. **Layers offered** chooses which layers it lists: the ones *selected* in the
+Layers panel, the *visible* ones (the default) or *all* datacube layers of the
+project. **Arrangement** is *joint* (the default: every layer in one list, as above) or
+*per variable*: the menu first lists the variables' names, and each opens the axes of
+the layers that hold it. In that arrangement a pick adds only that variable, where the
+joint menu adds every variable of the layer.
 
 A pick still reading after 5 seconds shows its progress above the map, with
 **Cancel**; how long it takes depends largely on how the data is chunked. Closing

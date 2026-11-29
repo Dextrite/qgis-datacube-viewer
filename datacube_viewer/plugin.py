@@ -346,13 +346,24 @@ class DatacubeViewerPlugin:
 
     def _on_canvas_menu(self, menu, event) -> None:
         """Offer the timeseries of the pixel under a right-click, per layer and axis."""
-        from .gui import layers_at, populate_menu
+        from . import settings
+        from .gui import candidate_layers, layers_at, populate_menu
 
         if self._profile_dock is None:
             return
         point = event.mapPoint()
-        layers = layers_at(self.iface.mapCanvas(), point, self.iface.activeLayer())
-        populate_menu(menu, layers, lambda layer, axis: self._profile_dock.pick(layer, axis, point))
+        canvas = self.iface.mapCanvas()
+        candidates = candidate_layers(canvas, settings.plot_series_layers(), self.iface)
+        layers = layers_at(canvas, point, self.iface.activeLayer(), candidates)
+        populate_menu(
+            menu,
+            layers,
+            lambda layer, axis, variable: self._profile_dock.pick(
+                layer, axis, point, variable=variable
+            ),
+            settings.plot_series_levels(),
+            _icon("timeseries.png"),
+        )
 
     def _on_profile_message(self, text: str, error: bool) -> None:
         self.iface.messageBar().pushMessage(

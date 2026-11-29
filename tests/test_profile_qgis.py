@@ -115,7 +115,9 @@ def test_the_menu_offers_each_layer_under_the_click_and_its_axes(canvas, layers)
 
     picked = []
     menu = QMenu()
-    sub = populate_menu(menu, found, lambda layer, axis: picked.append((layer.name(), axis)))
+    sub = populate_menu(
+        menu, found, lambda layer, axis, variable: picked.append((layer.name(), axis, variable))
+    )
     assert sub is not None and sub.title() == MENU_TITLE
     entries = [a.text() for a in sub.actions()]
     assert entries == [
@@ -126,8 +128,58 @@ def test_the_menu_offers_each_layer_under_the_click_and_its_axes(canvas, layers)
         "Along time (4 steps)",
     ]
     next(a for a in sub.actions() if a.text() == "Along sensor (3 steps)").trigger()
-    assert picked == [("cube4d", "sensor")]
+    assert picked == [("cube4d", "sensor", None)]
     assert populate_menu(QMenu(), [], lambda *_: None) is None
+
+
+def test_the_menu_can_list_variables_first(canvas, layers) -> None:
+    from qgis.PyQt.QtGui import QIcon, QPixmap
+    from qgis.PyQt.QtWidgets import QMenu
+
+    from datacube_viewer.gui import layers_at, populate_menu
+
+    found = layers_at(canvas, _point(1, 1), active=layers["cube"])
+    picked = []
+    icon = QIcon(QPixmap(8, 8))
+    sub = populate_menu(
+        QMenu(),
+        found,
+        lambda layer, axis, variable: picked.append((layer.name(), axis, variable)),
+        "per-variable",
+        icon,
+    )
+    assert sub is not None and not sub.icon().isNull()
+    assert [a.text() for a in sub.actions()] == ["temperature", "value"]
+    temperature, value = (a.menu() for a in sub.actions())
+    assert [a.text() for a in temperature.actions()] == ["Along time (5 steps)"]
+    assert [a.text() for a in value.actions()] == ["Along sensor (3 steps)", "Along time (4 steps)"]
+    value.actions()[0].trigger()
+    assert picked == [("cube4d", "sensor", "value")]
+
+
+def test_a_variable_picked_by_name_reads_only_it(dock, layers) -> None:
+    assert dock.pick(layers["both"], "time", _point(3, 4), variable="humidity")
+    assert [s.label for s in dock.plot().series()] == ["#1 both · humidity"]
+    assert not dock.pick(layers["both"], "time", _point(3, 4), variable="nope")
+
+
+def test_the_layers_setting_narrows_the_candidates(canvas, layers) -> None:
+    from datacube_viewer.gui import candidate_layers, layers_at
+
+    class _Tree:
+        def selectedLayers(self):
+            return [layers["cube4d"]]
+
+    class _Window(_Iface):
+        def layerTreeView(self):
+            return _Tree()
+
+    iface = _Window(canvas)
+    point = _point(1, 1)
+    selected = candidate_layers(canvas, "selected", iface)
+    assert layers_at(canvas, point, candidates=selected) == [layers["cube4d"]]
+    assert candidate_layers(canvas, "selected") == []
+    assert candidate_layers(canvas, "visible") == canvas.layers()
 
 
 def test_each_pick_adds_series_and_a_marker(dock, canvas, layers) -> None:

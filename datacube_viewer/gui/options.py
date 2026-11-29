@@ -187,9 +187,69 @@ class DatacubeOptionsPage(QgsOptionsPageWidget):
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(2, 1)
         layout.addWidget(drops)
+        layout.addWidget(self._build_series_group())
         layout.addWidget(self._build_range_group())
         layout.addWidget(self._build_resampling_group())
         layout.addStretch(1)
+
+    def _build_series_group(self) -> QGroupBox:
+        group = QGroupBox("Show Series menu")
+        group.setToolTip(
+            "\n".join(
+                (
+                    "The map's right-click menu Datacube Viewer: Show Series, which adds",
+                    "the pixel under the click to the Timeseries panel.",
+                )
+            )
+        )
+        form = QFormLayout(group)
+
+        self._series_layers = QComboBox()
+        for value, label in (
+            ("selected", "Selected layers"),
+            ("visible", "Visible layers"),
+            ("all", "All datacube layers"),
+        ):
+            self._series_layers.addItem(label, value)
+        self._series_layers.setCurrentIndex(
+            self._series_layers.findData(settings.plot_series_layers())
+        )
+        self._series_layers.setToolTip(
+            "\n".join(
+                (
+                    "Which datacube layers under the click the menu offers.",
+                    "",
+                    "Selected: those selected in the Layers panel.",
+                    "Visible: those drawn on the map.",
+                    "All: every datacube layer of the project, drawn or not.",
+                )
+            )
+        )
+        form.addRow("Layers offered", self._series_layers)
+
+        self._series_levels = QComboBox()
+        for value, label in (
+            ("joint", "Joint: every layer in one list"),
+            ("per-variable", "Per variable: a variable first, then its axes"),
+        ):
+            self._series_levels.addItem(label, value)
+        self._series_levels.setCurrentIndex(
+            self._series_levels.findData(settings.plot_series_levels())
+        )
+        self._series_levels.setToolTip(
+            "\n".join(
+                (
+                    "How the layers that remain are arranged.",
+                    "",
+                    "Joint: one list, a section per layer when there are several, with",
+                    "the axes under each. A pick adds every variable of the layer.",
+                    "Per variable: the variables' names first, each opening the axes of",
+                    "the layers that hold it. A pick adds that variable alone.",
+                )
+            )
+        )
+        form.addRow("Arrangement", self._series_levels)
+        return group
 
     def _build_range_group(self) -> QGroupBox:
         group = QGroupBox("Colour range of new layers")
@@ -315,6 +375,9 @@ class DatacubeOptionsPage(QgsOptionsPageWidget):
         for kind, combo in self._batch_actions.items():
             set_batch_action(kind, combo.currentData())
         set_shares_matching_dialog(self._share_matching.isChecked())
+        settings.set_plot_series_menu(
+            self._series_layers.currentData(), self._series_levels.currentData()
+        )
 
         lower, upper = self._cut_lower.value() / 100.0, self._cut_upper.value() / 100.0
         if lower >= upper:
