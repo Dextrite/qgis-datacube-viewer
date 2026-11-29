@@ -375,6 +375,8 @@ class ProfileDock(QgsDockWidget):
         self._torn_down = False
         self._slow_after_ms = SLOW_READ_MS
         self._tasks: dict[int, ProfileTask] = {}
+        #: The id of the layer each task in ``_tasks`` reads.
+        self._task_layers: dict[int, str] = {}
         #: Message bar items of slow picks. QGIS or the user may delete them.
         self._slow_notices: dict[int, QWidget] = {}
         self._series: dict[int, _Series] = {}
@@ -455,7 +457,9 @@ class ProfileDock(QgsDockWidget):
         layout.addWidget(splitter, 1)
         self.setWidget(body)
 
-        # Series outlive their layer: they hold values, not the layer.
+        # A series goes with its layer. It holds values, not the layer, so it could
+        # stay, but a line for a layer that is no longer there has nothing to say.
+        QgsProject.instance().layerWillBeRemoved.connect(self._on_layer_removed)
         if self._canvas is not None:
             self._canvas.destinationCrsChanged.connect(self._place_markers)
             self._canvas.xyCoordinates.connect(self._on_canvas_move)
@@ -615,6 +619,7 @@ class ProfileDock(QgsDockWidget):
             lambda t, ok: self._on_read(t, ok, pick),
         )
         self._tasks[number] = task
+        self._task_layers[number] = layer.id()
         self._update_status()
         if self._run_inline:
             task.finished(task.run())
@@ -640,6 +645,13 @@ class ProfileDock(QgsDockWidget):
         notice.layout().addWidget(cancel)
         self._slow_notices[number] = notice
         bar.pushWidget(notice, Qgis.Warning, 0)
+
+    def _on_layer_removed(self, layer_id: str) -> None:
+        """A layer left the project: cancel its reads and remove its series."""
+        for number, owner in list(self._task_layers.items()):
+            if owner == layer_id:
+                self._cancel_pick(number)
+        self.remove([k for k, s in self._series.items() if s.pick.layer_id == layer_id])
 
     def _cancel_pick(self, number: int) -> None:
         task = self._tasks.get(number)
@@ -675,6 +687,7 @@ class ProfileDock(QgsDockWidget):
         if self._torn_down:
             return
         self._tasks.pop(pick.number, None)
+        self._task_layers.pop(pick.number, None)
         self._close_slow(pick.number)
         self._update_status()
         if not ok or task.isCanceled():
@@ -885,6 +898,9 @@ class ProfileDock(QgsDockWidget):
         for task in list(self._tasks.values()):
             task.cancel()
         self._tasks.clear()
+        self._task_layers.clear()
+        with contextlib.suppress(TypeError, RuntimeError):
+            QgsProject.instance().layerWillBeRemoved.disconnect(self._on_layer_removed)
         for number in list(self._slow_notices):
             self._close_slow(number)
         for pick in self._picks:

@@ -311,6 +311,23 @@ def test_the_list_removes_the_selected_rows_on_delete_or_from_its_menu(dock, lay
     assert dock.series_count() == 1 and rows.topLevelItemCount() == 1
 
 
+def test_series_go_with_their_layer(dock, canvas, layers) -> None:
+    from qgis.core import QgsProject
+
+    assert dock.pick(layers["cube"], "time", _point(2, 1))
+    assert dock.pick(layers["both"], "time", _point(3, 4))  # two lines
+    assert dock.series_count() == 3 and len(_markers(canvas)) == 2
+
+    # What QGIS emits as a layer leaves the project.
+    QgsProject.instance().layerWillBeRemoved.emit(layers["both"].id())
+    assert [s.label for s in dock.plot().series()] == ["#1 cube"]
+    assert dock.series_count() == 1 and len(_markers(canvas)) == 1
+    assert dock.series_list().topLevelItemCount() == 1
+
+    QgsProject.instance().layerWillBeRemoved.emit(layers["cube"].id())
+    assert dock.series_count() == 0 and _markers(canvas) == []
+
+
 def test_a_variable_picked_by_name_reads_only_it(dock, layers) -> None:
     assert dock.pick(layers["both"], "time", _point(3, 4), variable="humidity")
     assert [s.label for s in dock.plot().series()] == ["#1 both · humidity"]
