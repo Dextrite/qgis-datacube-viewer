@@ -17,6 +17,7 @@ import contextlib
 import csv
 import io
 import itertools
+import json
 import math
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from qgis.core import (
     QgsApplication,
     QgsCoordinateTransform,
     QgsMapLayer,
+    QgsMessageLog,
     QgsPointXY,
     QgsProject,
     QgsRasterLayer,
@@ -80,6 +82,9 @@ MARKER_SIZE = 12
 MARKER_SIZE_EMPHASISED = 20
 #: How far (px) beyond a marker's edge the cursor still counts as on it.
 MARKER_REACH = 4
+#: The element in the project file that holds the picks, and its format version.
+PROJECT_TAG = "datacubeViewerTimeseries"
+PROJECT_FORMAT = 1
 PROFILE_TITLE = "Datacube Timeseries"
 PROFILE_OBJECT_NAME = "DatacubeViewerTimeseriesDock"
 #: The canvas context menu entry.
@@ -341,6 +346,11 @@ class _Pick:
     marker: QgsVertexMarker | None = None
     #: Icon size of ``marker``; QgsVertexMarker has no getter for it.
     marker_size: int = 12
+    #: The other axes' indices when it was picked: the slice it holds.
+    indices: dict[str, int] = field(default_factory=dict)
+    #: Set when the pick is read back from a project: what each of its
+    #: variables was named, where it sat in the palette and whether it was shown.
+    saved: dict[str, dict] | None = None
 
 
 @dataclass
@@ -384,7 +394,12 @@ class ProfileDock(QgsDockWidget):
         self._series: dict[int, _Series] = {}
         self._picks: list[_Pick] = []
         self._keys = itertools.count(1)
-        self._numbers = itertools.count(1)
+        self._last_number = 0
+        #: Picks read back from a project that are still being read, and the axis
+        #: the panel showed when it was saved.
+        self._restore_left = 0
+        self._restore_axis: str | None = None
+        self._pending_state: dict | None = None
 
         body = QWidget(self)
         layout = QVBoxLayout(body)
@@ -471,6 +486,11 @@ class ProfileDock(QgsDockWidget):
         # A series goes with its layer. It holds values, not the layer, so it could
         # stay, but a line for a layer that is no longer there has nothing to say.
         QgsProject.instance().layerWillBeRemoved.connect(self._on_layer_removed)
+        # The picks are saved with the project and read again when it opens.
+        QgsProject.instance().writeProject.connect(self._on_project_write)
+        QgsProject.instance().readProject.connect(self._on_project_read)
+        QgsProject.instance().layersAdded.connect(self._on_layers_added)
+        QgsProject.instance().cleared.connect(self._forget_pending)
         if self._canvas is not None:
             self._canvas.destinationCrsChanged.connect(self._place_markers)
             self._canvas.xyCoordinates.connect(self._on_canvas_move)
@@ -586,11 +606,13 @@ class ProfileDock(QgsDockWidget):
         point: QgsPointXY,
         crs=None,
         variable: str | None = None,
+        restore: dict | None = None,
     ) -> bool:
         """Add the pixel of ``layer`` under ``point`` along ``axis``.
 
         ``point`` is in ``crs``, the canvas CRS by default. ``variable`` limits the
-        read to one variable of the layer; by default every one is read. Returns
+        read to one variable of the layer; by default every one is read. ``restore``
+        is a pick saved in a project: its number, slice and series. Returns
         False (and says why) when nothing was started.
         """
         if not is_datacube_layer(layer):
@@ -614,12 +636,15 @@ class ProfileDock(QgsDockWidget):
         if local is None:
             return self._say(f"Cannot place that point in {layer.name()}'s CRS.", True)
         view = layer.dataProvider().context.view()
-        indices = dict(view.indices)
+        indices = dict(restore["indices"]) if restore else dict(view.indices)
         x, y = local.x(), local.y()
-        number = next(self._numbers)
+        number = int(restore["number"]) if restore else self._last_number + 1
+        self._last_number = max(self._last_number, number)
         pick = _Pick(
             number, layer.id(), layer.name(), layer.crs(), QgsPointXY(local), axis, variable
         )
+        pick.indices = indices
+        pick.saved = restore["series"] if restore else None
 
         def work(progress: ReadProgress) -> tuple[PixelProfile, ...]:
             return read_profiles(view.reader, bands, axis, x, y, indices, progress)
@@ -657,12 +682,154 @@ class ProfileDock(QgsDockWidget):
         self._slow_notices[number] = notice
         bar.pushWidget(notice, Qgis.Warning, 0)
 
+    # ------------------------------------------------------------- project
+    def _changed(self) -> None:
+        """The series changed: the project has something new to save."""
+        QgsProject.instance().setDirty(True)
+
+    def to_state(self) -> dict:
+        """The picks, as a plain structure for the project file.
+
+        The values are not kept: they are read again from the layers on opening, so
+        the file stays small and the series are as current as the data.
+        """
+        picks = []
+        for pick in self._picks:
+            series = []
+            for key in pick.keys:
+                held = self._series.get(key)
+                if held is None:
+                    continue
+                custom = held.plot.label != held.default_label
+                series.append(
+                    {
+                        "variable": held.profile.variable,
+                        "name": held.plot.label if custom else None,
+                        "slot": int(held.plot.slot),
+                        "visible": bool(held.plot.visible),
+                    }
+                )
+            picks.append(
+                {
+                    "number": int(pick.number),
+                    "layer": pick.layer_id,
+                    "layer_name": pick.layer_name,
+                    "axis": pick.axis,
+                    "variable": pick.variable,
+                    "point": [float(pick.point.x()), float(pick.point.y())],
+                    "indices": {str(k): int(v) for k, v in pick.indices.items()},
+                    "series": series,
+                }
+            )
+        return {"version": PROJECT_FORMAT, "axis": self.current_axis(), "picks": picks}
+
+    def restore_state(self, state: dict, keep_missing: bool = False, report: bool = True) -> int:
+        """Read the picks of ``state`` again, in the background. Returns how many started.
+
+        A pick whose layer is gone or cannot be read is left out, with one message
+        (``report``). With ``keep_missing`` those are tried again when more layers
+        are added, which is for a project still loading its layers.
+        """
+        started, missing, waiting = 0, [], []
+        try:
+            if int(state.get("version", 0)) != PROJECT_FORMAT:
+                return 0
+            self._restore_axis = state.get("axis")
+            for saved in state["picks"]:
+                layer = QgsProject.instance().mapLayer(saved["layer"])
+                if layer is None or not is_datacube_layer(layer):
+                    missing.append(str(saved.get("layer_name") or saved["layer"]))
+                    waiting.append(saved)
+                    continue
+                self._restore_left += 1
+                x, y = saved["point"]
+                if self.pick(
+                    layer,
+                    str(saved["axis"]),
+                    QgsPointXY(float(x), float(y)),
+                    crs=layer.crs(),
+                    variable=saved.get("variable"),
+                    restore={
+                        "number": int(saved["number"]),
+                        "indices": {str(k): int(v) for k, v in saved["indices"].items()},
+                        "series": {str(s["variable"]): dict(s) for s in saved["series"]},
+                    },
+                ):
+                    started += 1
+                else:
+                    self._restore_left -= 1
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            self._say(f"Could not restore the timeseries saved in this project ({exc!r}).", True)
+        self._pending_state = {**state, "picks": waiting} if keep_missing and waiting else None
+        self._log(f"Timeseries restored: {started} started, {len(missing)} without a layer.")
+        if missing and report:
+            self._say(
+                "Timeseries of layers that are not available were left out: "
+                + ", ".join(sorted(set(missing)))
+                + ".",
+                True,
+            )
+        return started
+
+    def _restore_done(self, pick: _Pick) -> None:
+        """One restored pick is read, or failed. The last one brings back the axis."""
+        if pick.saved is None or self._restore_left <= 0:
+            return
+        self._restore_left -= 1
+        if self._restore_left == 0 and self._restore_axis is not None:
+            index = self._axis_combo.findData(self._restore_axis)
+            if index >= 0:
+                self._axis_combo.setCurrentIndex(index)
+
+    def _on_project_write(self, doc) -> None:
+        """QGIS is saving the project: add the picks to it."""
+        if not self._picks:
+            return
+        self._log(f"Saving {len(self._picks)} timeseries picks with the project.")
+        element = doc.createElement(PROJECT_TAG)
+        element.setAttribute("version", str(PROJECT_FORMAT))
+        element.appendChild(doc.createTextNode(json.dumps(self.to_state())))
+        doc.documentElement().appendChild(element)
+
+    def _on_project_read(self, doc) -> None:
+        """QGIS has read a project. Its layers are only all there once it is done, so
+        the picks are read again from the event loop, not from here."""
+        nodes = doc.elementsByTagName(PROJECT_TAG)
+        if nodes.count() == 0:
+            self._log("No timeseries saved in this project.")
+            return
+        self._log("Timeseries found in the project; reading them again.")
+        try:
+            state = json.loads(nodes.at(0).toElement().text())
+        except ValueError:
+            self._say("The timeseries saved in this project could not be read.", True)
+            return
+        self._pending_state = state
+        QTimer.singleShot(0, self._restore_pending)
+
+    def _restore_pending(self, report: bool = True) -> None:
+        state, self._pending_state = self._pending_state, None
+        if state is not None and not self._torn_down:
+            self.restore_state(state, keep_missing=True, report=report)
+
+    def _forget_pending(self) -> None:
+        self._pending_state = None
+
+    def _on_layers_added(self, _layers) -> None:
+        """More layers: those a restore was waiting for may be here now."""
+        if self._pending_state is not None:
+            QTimer.singleShot(0, lambda: self._restore_pending(report=False))
+
+    def _log(self, text: str) -> None:
+        QgsMessageLog.logMessage(text, PLUGIN_NAME, Qgis.Info)
+
     def _on_layer_removed(self, layer_id: str) -> None:
         """A layer left the project: cancel its reads and remove its series."""
         for number, owner in list(self._task_layers.items()):
             if owner == layer_id:
                 self._cancel_pick(number)
-        self.remove([k for k, s in self._series.items() if s.pick.layer_id == layer_id])
+        # Not a change to save: the layer's removal is, and QGIS counts that.
+        self._remove([k for k, s in self._series.items() if s.pick.layer_id == layer_id])
 
     def _cancel_pick(self, number: int) -> None:
         task = self._tasks.get(number)
@@ -704,19 +871,22 @@ class ProfileDock(QgsDockWidget):
         if not ok or task.isCanceled():
             if task.error:
                 self._say(f"Could not read {pick.layer_name} along {pick.axis}: {task.error}", True)
+            self._restore_done(pick)
             return
-        free = self._free_slots(len(task.profiles))
+        slots = self._assign_slots(task.profiles, pick.saved)
         # A variable picked by name is labelled so, even when it is the only line.
         multi = len(task.profiles) > 1 or pick.variable is not None
-        for profile, slot in zip(task.profiles, free):
+        for profile, slot in zip(task.profiles, slots):
+            state = (pick.saved or {}).get(profile.variable, {})
             key = next(self._keys)
             label = f"#{pick.number} {pick.layer_name}" + (
                 f" · {profile.variable}" if multi else ""
             )
             plot = PlotSeries(
                 key=key,
-                label=label,
+                label=str(state.get("name") or label),
                 slot=slot,
+                visible=bool(state.get("visible", True)),
                 positions=np.asarray(profile.scale.positions, dtype=float),
                 values=profile.values,
                 step_labels=profile.scale.labels,
@@ -725,24 +895,43 @@ class ProfileDock(QgsDockWidget):
             pick.keys.append(key)
         self._picks.append(pick)
         self._make_marker(pick)
+        if pick.saved is not None:
+            # Reads finish in any order; the list keeps the order they were picked in.
+            self._series = dict(sorted(self._series.items(), key=lambda kv: kv[1].pick.number))
+            self._picks.sort(key=lambda p: p.number)
         self._sync_axes(select=pick.axis)
         self._rebuild_list()
         self._refresh_plot()
-        if not self.isVisible():
-            self.show()
-        self.raise_()
+        if pick.saved is None:
+            self._changed()
+            if not self.isVisible():
+                self.show()
+            self.raise_()
+        self._restore_done(pick)
 
-    def _free_slots(self, count: int) -> list[int]:
-        """The ``count`` lowest slots no series holds. There is no upper limit: the
-        colours and marker shapes repeat."""
-        used = {s.plot.slot for s in self._series.values()}
-        free: list[int] = []
-        slot = 0
-        while len(free) < count:
-            if slot not in used:
-                free.append(slot)
-            slot += 1
-        return free
+    def _assign_slots(self, profiles, saved: dict[str, dict] | None) -> list[int]:
+        """A palette slot for each profile: the one it was saved with if that is free,
+        else the lowest no series holds. There is no upper limit: the colours and
+        marker shapes repeat."""
+        taken = {s.plot.slot for s in self._series.values()}
+        wanted: list[int | None] = []
+        for profile in profiles:
+            slot = (saved or {}).get(profile.variable, {}).get("slot")
+            if isinstance(slot, int) and slot >= 0 and slot not in taken:
+                taken.add(slot)
+                wanted.append(slot)
+            else:
+                wanted.append(None)
+        slots: list[int] = []
+        lowest = 0
+        for want in wanted:
+            if want is None:
+                while lowest in taken:
+                    lowest += 1
+                taken.add(lowest)
+                want = lowest
+            slots.append(want)
+        return slots
 
     # -------------------------------------------------------------- markers
     def _make_marker(self, pick: _Pick, size: int = MARKER_SIZE) -> None:
@@ -868,6 +1057,10 @@ class ProfileDock(QgsDockWidget):
 
     # ------------------------------------------------------------- removing
     def remove(self, keys: Sequence[int]) -> None:
+        self._remove(keys)
+        self._changed()
+
+    def _remove(self, keys: Sequence[int]) -> None:
         for key in keys:
             series = self._series.pop(key, None)
             if series is None:
@@ -912,6 +1105,10 @@ class ProfileDock(QgsDockWidget):
         self._task_layers.clear()
         with contextlib.suppress(TypeError, RuntimeError):
             QgsProject.instance().layerWillBeRemoved.disconnect(self._on_layer_removed)
+            QgsProject.instance().writeProject.disconnect(self._on_project_write)
+            QgsProject.instance().readProject.disconnect(self._on_project_read)
+            QgsProject.instance().layersAdded.disconnect(self._on_layers_added)
+            QgsProject.instance().cleared.disconnect(self._forget_pending)
         for number in list(self._slow_notices):
             self._close_slow(number)
         for pick in self._picks:
@@ -982,13 +1179,18 @@ class ProfileDock(QgsDockWidget):
             return
         # One signal for the checkbox and for the name: told apart by what changed.
         name = item.text(0).strip() or series.default_label
-        if name != series.plot.label:
+        changed = name != series.plot.label
+        if changed:
             series.plot.label = name
             self._list.blockSignals(True)
             item.setText(0, name)  # an emptied name is back to the default
             self._list.blockSignals(False)
-        series.plot.visible = item.checkState(0) == Qt.CheckState.Checked
+        shown = item.checkState(0) == Qt.CheckState.Checked
+        changed = changed or shown != series.plot.visible
+        series.plot.visible = shown
         self._refresh_plot(keep_view=True)
+        if changed:
+            self._changed()
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, column: int) -> None:
         if column == 0:
@@ -1002,6 +1204,7 @@ class ProfileDock(QgsDockWidget):
         series.plot.label = name.strip() or series.default_label
         self._rebuild_list()
         self._refresh_plot(keep_view=True)
+        self._changed()
 
     def _rename_current(self) -> None:
         item = self._list.currentItem()

@@ -355,6 +355,81 @@ def test_a_series_is_named_in_the_list_and_an_empty_name_restores_it(dock, layer
     assert dock.plot().series()[0].label == "Meadow" and not dock.plot().series()[0].visible
 
 
+def test_picks_are_saved_in_the_project_and_read_again(dock, canvas, layers) -> None:
+    import json
+
+    from qgis.core import QgsProject
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtXml import QDomDocument
+
+    project = QgsProject.instance()
+    cube, both = layers["cube"], layers["both"]
+    project.addMapLayer(cube, False)
+    project.addMapLayer(both, False)
+    try:
+        assert dock.pick(cube, "time", _point(2, 1))
+        assert dock.pick(both, "time", _point(3, 4))  # two lines
+        dock.rename(dock.plot().series()[0].key, "Forest")
+        dock.series_list().topLevelItem(2).setCheckState(0, Qt.CheckState.Unchecked)
+        before = [(s.label, s.slot, s.visible, s.values.tolist()) for s in dock.plot().series()]
+        rows_before = [
+            [dock.series_list().topLevelItem(i).text(c) for c in range(4)] for i in range(3)
+        ]
+
+        doc = QDomDocument()
+        root = doc.createElement("qgis")
+        doc.appendChild(root)
+        dock._on_project_write(doc)
+        saved = json.loads(
+            doc.elementsByTagName("datacubeViewerTimeseries").at(0).toElement().text()
+        )
+        assert [p["number"] for p in saved["picks"]] == [1, 2]
+        assert "values" not in json.dumps(saved)  # picks, not data
+
+        dock.clear()
+        assert dock.series_count() == 0 and _markers(canvas) == []
+
+        dock._on_project_read(doc)
+        assert dock.series_count() == 0  # not yet: it waits for the event loop
+        dock._restore_pending()
+        assert [
+            (s.label, s.slot, s.visible, s.values.tolist()) for s in dock.plot().series()
+        ] == before
+        assert [
+            [dock.series_list().topLevelItem(i).text(c) for c in range(4)] for i in range(3)
+        ] == rows_before
+        assert len(_markers(canvas)) == 2
+        # Picking on goes on from the highest number saved.
+        assert dock.pick(cube, "time", _point(0, 0))
+        assert dock.plot().series()[-1].label == "#3 cube"
+    finally:
+        project.takeMapLayer(cube)
+        project.takeMapLayer(both)
+
+
+def test_a_pick_whose_layer_is_gone_is_left_out_with_a_message(dock, layers) -> None:
+    state = {
+        "version": 1,
+        "axis": "time",
+        "picks": [
+            {
+                "number": 1,
+                "layer": "no-such-layer",
+                "layer_name": "vanished",
+                "axis": "time",
+                "variable": None,
+                "point": [0.0, 0.0],
+                "indices": {},
+                "series": [],
+            }
+        ],
+    }
+    assert dock.restore_state(state) == 0
+    assert dock.series_count() == 0
+    assert dock.messages and "vanished" in dock.messages[-1][0] and dock.messages[-1][1]
+    assert dock.restore_state({"version": 99, "picks": []}) == 0  # a format from the future
+
+
 def test_a_variable_picked_by_name_reads_only_it(dock, layers) -> None:
     assert dock.pick(layers["both"], "time", _point(3, 4), variable="humidity")
     assert [s.label for s in dock.plot().series()] == ["#1 both · humidity"]

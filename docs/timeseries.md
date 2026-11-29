@@ -46,7 +46,9 @@ pixel's marker on the map. Pointing at a marker on the map does the same the oth
 way round, singling out the lines of that pixel. Double-click a series' name in the list (or press **F2**) to rename it; an empty name
 restores the default. Untick a series to hide it, and **Remove** or **Clear** to
 take it off the plot and the map; **Del**, or right-click in the list, removes the
-selected rows. Removing a layer from the project removes its series too. Right-clicking a marker on the map offers **Remove
+selected rows. Removing a layer from the project removes its series too. The picks are saved
+with the project (a pixel, an axis and a name, not the values) and read again from the
+layers when it opens; a layer that is not available is left out, with a message. Right-clicking a marker on the map offers **Remove
 Series** for that pixel's lines. There is no limit to the number of lines. Colours and
 marker shapes repeat after the palette's last colour, with another shape each round.
 **Style** switches the palette, categorical (the default, a colour-blind safe one,
