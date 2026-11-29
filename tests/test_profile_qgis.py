@@ -157,6 +157,32 @@ def test_the_menu_can_list_variables_first(canvas, layers) -> None:
     assert picked == [("cube4d", "sensor", "value")]
 
 
+def test_list_columns_can_be_hidden_and_the_choice_is_remembered(dock) -> None:
+    from datacube_viewer import settings
+
+    rows = dock.series_list()
+    settings.set_hidden_series_columns([])
+    try:
+        dock.set_column_shown(2, False)
+        dock.set_column_shown(0, False)  # the series column stays
+        assert rows.isColumnHidden(2) and not rows.isColumnHidden(0)
+        assert settings.hidden_series_columns() == {"Slice"}
+        dock._apply_hidden_columns()
+        assert rows.isColumnHidden(2) and not rows.isColumnHidden(1)
+        dock.set_column_shown(2, True)
+        assert settings.hidden_series_columns() == frozenset()
+    finally:
+        settings.set_hidden_series_columns([])
+
+
+def test_the_slice_column_names_the_held_label_when_there_is_one() -> None:
+    from datacube_viewer.gui.profile_panel import _held_text
+
+    fixed = {"sensor": 1, "time": 3}
+    assert _held_text(fixed, {"sensor": "AMSR2"}) == "sensor=AMSR2, time=3"
+    assert _held_text(fixed) == "sensor=1, time=3"
+
+
 def test_a_variable_picked_by_name_reads_only_it(dock, layers) -> None:
     assert dock.pick(layers["both"], "time", _point(3, 4), variable="humidity")
     assert [s.label for s in dock.plot().series()] == ["#1 both · humidity"]

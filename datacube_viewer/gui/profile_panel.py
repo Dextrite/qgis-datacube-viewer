@@ -54,7 +54,7 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 
-from .. import PLUGIN_NAME
+from .. import PLUGIN_NAME, settings
 from ..core import AxisInfo, DatacubeError
 from ..core.nodes import background_reads
 from ..core.profile import AxisScale, PixelProfile, read_profiles
@@ -63,6 +63,8 @@ from .axis_panel import axes_for_bands, is_datacube_layer
 from .profile_plot import MAX_SERIES, PlotSeries, ProfilePlot, draw_marker, is_dark, series_colour
 
 _ICON = Path(__file__).resolve().parent.parent / "icons" / "timeseries.png"
+#: Columns of the series list. The first one cannot be hidden.
+SERIES_COLUMNS = ("Series", "Pixel", "Slice", "Valid")
 PROFILE_TITLE = "Datacube Timeseries"
 PROFILE_OBJECT_NAME = "DatacubeViewerTimeseriesDock"
 #: The canvas context menu entry.
@@ -333,8 +335,10 @@ class _Series:
     multi_band: bool
 
 
-def _held_text(fixed) -> str:
-    return ", ".join(f"{k}={v}" for k, v in fixed.items())
+def _held_text(fixed, labels=None) -> str:
+    """``sensor=AMSR2``: the label of each held index, else the index itself."""
+    labels = labels or {}
+    return ", ".join(f"{k}={labels.get(k, v)}" for k, v in fixed.items())
 
 
 # ---------------------------------------------------------------------- dock
@@ -403,7 +407,11 @@ class ProfileDock(QgsDockWidget):
         self._plot = ProfilePlot(splitter)
         self._plot.set_empty_text(EMPTY_TEXT)
         self._list = QTreeWidget(splitter)
-        self._list.setHeaderLabels(["Series", "Pixel", "Slice", "Valid"])
+        self._list.setHeaderLabels(list(SERIES_COLUMNS))
+        self._apply_hidden_columns()
+        header = self._list.header()
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._on_header_menu)
         self._list.setRootIsDecorated(False)
         self._list.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self._list.itemChanged.connect(self._on_item_changed)
@@ -450,6 +458,35 @@ class ProfileDock(QgsDockWidget):
 
     def plot(self) -> ProfilePlot:
         return self._plot
+
+    def _apply_hidden_columns(self) -> None:
+        hidden = settings.hidden_series_columns()
+        for column, name in enumerate(SERIES_COLUMNS):
+            # The first column holds the checkbox and the colour: it cannot go.
+            self._list.setColumnHidden(column, column != 0 and name in hidden)
+
+    def _on_header_menu(self, pos) -> None:
+        """Right-click on the header: tick the columns to show. Remembered."""
+        header = self._list.header()
+        menu = QMenu(header)
+        for column, name in enumerate(SERIES_COLUMNS):
+            action = menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(not self._list.isColumnHidden(column))
+            action.setEnabled(column != 0)
+            action.toggled.connect(lambda shown, c=column: self.set_column_shown(c, shown))
+        menu.exec(header.mapToGlobal(pos))
+
+    def set_column_shown(self, column: int, shown: bool) -> None:
+        """Show or hide a column of the list, and keep the choice across sessions."""
+        if column == 0 or not 0 <= column < len(SERIES_COLUMNS):
+            return
+        self._list.setColumnHidden(column, not shown)
+        settings.set_hidden_series_columns(
+            name for i, name in enumerate(SERIES_COLUMNS) if self._list.isColumnHidden(i)
+        )
+        if shown:
+            self._list.resizeColumnToContents(column)
 
     def series_list(self) -> QTreeWidget:
         return self._list
@@ -725,7 +762,7 @@ class ProfileDock(QgsDockWidget):
                 [
                     series.plot.label,
                     f"({profile.col}, {profile.row})",
-                    _held_text(profile.fixed) or "–",
+                    _held_text(profile.fixed, profile.fixed_labels) or "–",
                     f"{profile.valid_count}/{len(profile.values)}",
                 ]
             )

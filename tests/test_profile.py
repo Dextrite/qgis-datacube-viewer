@@ -155,6 +155,7 @@ def test_the_other_axes_are_held_where_the_layer_is(tmp_path, clean_handle_cache
     (along_time,) = read_profiles(reader, ("value",), "time", x, y, {"sensor": 2, "time": 1})
     np.testing.assert_array_equal(along_time.values, 2000 + 100 * np.arange(4) + 35)
     assert along_time.fixed == {"sensor": 2}
+    assert along_time.fixed_labels == {}  # this file has no coordinate for sensor
     # Spaced by date, not by index: the steps are 31, 29 and 31 days apart.
     gaps = np.diff(along_time.scale.positions) / 86400
     np.testing.assert_array_equal(gaps, [31, 29, 31])

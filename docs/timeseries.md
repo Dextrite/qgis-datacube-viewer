@@ -32,7 +32,7 @@ that message does not stop the read.
 ## What is read
 
 The other axes stay where the layer's sliders are when you pick, and the list under
-the plot says where (**Slice**, for example `sensor=2`). Values are read at full
+the plot says where (**Slice**, for example `sensor=AMSR2`, or `sensor=2` for an axis without labels). Values are read at full
 resolution, like Identify, with scale factors applied; nodata steps leave a gap in
 the line. A time axis is spaced by date, so a gap in acquisitions shows as one; a
 numeric axis is spaced by value; other axes, such as sensor names, step evenly.
@@ -46,3 +46,6 @@ eight lines, so the colours stay distinguishable. Series along different axes ar
 kept apart: **Axis** switches which ones are plotted. **Export** copies the values to
 the clipboard or saves them as CSV (one row per series and step), or saves the plot
 as an image.
+
+Right-click the header of the list under the plot to choose which columns (**Pixel**,
+**Slice**, **Valid**) to show. The choice is remembered between sessions.

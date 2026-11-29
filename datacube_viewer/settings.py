@@ -62,6 +62,20 @@ def set_plot_series_menu(layers: str, levels: str) -> None:
     QgsSettings().setValue(PLOT_SERIES_LEVELS_KEY, levels)
 
 
+#: Columns of the Timeseries panel's list that are switched off, comma separated.
+#: Names, not positions, so a column added later does not shift what is hidden.
+SERIES_HIDDEN_COLUMNS_KEY = f"{_PREFIX}/plot_series/hidden_columns"
+
+
+def hidden_series_columns() -> frozenset[str]:
+    value = QgsSettings().value(SERIES_HIDDEN_COLUMNS_KEY, "")
+    return frozenset(name for name in str(value or "").split(",") if name)
+
+
+def set_hidden_series_columns(names) -> None:
+    QgsSettings().setValue(SERIES_HIDDEN_COLUMNS_KEY, ",".join(sorted(names)))
+
+
 # ---------------------------------------------------------------- colour range
 #: How the colour range is derived: "minmax", "cumulative_cut" or "stddev".
 STRETCH_LIMITS_KEY = f"{_PREFIX}/stretch/limits"

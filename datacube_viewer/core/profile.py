@@ -102,6 +102,8 @@ class PixelProfile:
     #: Where every other axis of the variable was held.
     fixed: Mapping[str, int]
     units: str | None = None
+    #: The coordinate label of each held index, for the axes that have labels.
+    fixed_labels: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def valid_count(self) -> int:
@@ -160,6 +162,12 @@ def read_profiles(
             for a in reader.dataset.axes
             if a.name != axis and a.name in info.dims
         }
+        named = {a.name: a for a in reader.dataset.axes}
+        fixed_labels = {
+            name: named[name].labels[index]
+            for name, index in fixed.items()
+            if name in named and 0 <= index < len(named[name].labels)
+        }
         profiles.append(
             PixelProfile(
                 variable=variable,
@@ -171,6 +179,7 @@ def read_profiles(
                 y=cy,
                 fixed=fixed,
                 units=info.units,
+                fixed_labels=fixed_labels,
             )
         )
     if not profiles:
