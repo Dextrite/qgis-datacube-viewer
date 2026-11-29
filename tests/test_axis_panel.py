@@ -578,9 +578,9 @@ def test_the_panel_says_which_stretch_is_in_force(widget, layer) -> None:
     live-refresh while open, so it shows a stale range -- so the panel says.
     """
     _load_as_the_plugin_does(widget, layer)
-    assert "fixed" in widget._heading.text()
+    assert "fixed" in widget._heading.toolTip()
     widget._restretch.setChecked(True)
-    assert "rescaled per slice" in widget._heading.text()
+    assert "rescaled per slice" in widget._heading.toolTip()
 
 
 def test_the_readout_reports_the_range_actually_in_force(widget, layer) -> None:
@@ -595,16 +595,16 @@ def test_the_readout_reports_the_range_actually_in_force(widget, layer) -> None:
     widget._restretch.setChecked(True)
     widget._rows[0].next.click()
     low, high = current_stretch(layer)
-    assert f"{low:.3g}" in widget._heading.text()
-    assert f"{high:.3g}" in widget._heading.text()
+    assert f"{low:.3g}" in widget._heading.toolTip()
+    assert f"{high:.3g}" in widget._heading.toolTip()
 
 
 def test_the_readout_holds_still_when_fixed(widget, layer) -> None:
     _load_as_the_plugin_does(widget, layer)
     assert not widget._restretch.isChecked()
-    before = widget._heading.text()
+    before = widget._heading.toolTip()
     widget._rows[0].next.click()
-    assert widget._heading.text() == before
+    assert widget._heading.toolTip() == before
 
 
 def test_the_panel_names_the_setting_that_ignores_the_range(widget, layer) -> None:
@@ -814,6 +814,22 @@ def test_picking_a_date_moves_the_slider_and_the_layer(widget, layer) -> None:
     box.pick_best()
     assert row.index() == 1
     assert layer.dataProvider().indices()["time"] == 1
+
+
+def test_the_calendar_jumps_to_a_day_of_the_time_axis(widget, layer) -> None:
+    from datacube_viewer.core.dates import steps_by_day
+
+    row = widget._rows[0]
+    button = widget.calendar_button()
+    assert not button.isHidden()
+    days = steps_by_day(row.axis, row.steps)
+    assert len(days) == len(row.steps)
+    row.set_index(0)
+    widget._apply_now()
+    last = max(days)
+    button.dayPicked.emit(last)
+    assert row.index() == days[last][0]
+    assert layer.dataProvider().indices()["time"] == days[last][0]
 
 
 def test_picking_a_variable_is_handed_to_the_dock(widget) -> None:

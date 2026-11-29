@@ -49,6 +49,7 @@ from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QFrame,
     QGridLayout,
+    QHBoxLayout,
     QLabel,
     QMenu,
     QProgressBar,
@@ -60,6 +61,7 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from ..core import AxisInfo, DatacubeError, DatasetInfo, nearest_step
+from ..core.dates import steps_by_day
 from ..core.search import SearchEntry, axis_entries, variable_entry
 from ..layeruri import (
     INDEX_PROPERTY,
@@ -79,6 +81,7 @@ from ..provider.statistics import (
     stretch_is_effective,
 )
 from .attribute_panel import AttributePanel
+from .calendar_popup import CalendarButton
 from .cube_slider import CubeSlider
 from .search import FuzzySearchBox
 from .version_panel import REF_SWITCHES, VersionPanel
@@ -376,7 +379,14 @@ class AxisScrubber(QWidget):
             )
         )
         self._search.picked.connect(self._on_search_picked)
-        self._outer.addWidget(self._search)
+        #: Opens a calendar of the first time axis, to jump to a day by clicking it.
+        self._calendar = CalendarButton(self)
+        self._calendar.dayPicked.connect(self._on_day_picked)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.addWidget(self._search, 1)
+        top.addWidget(self._calendar)
+        self._outer.addLayout(top)
         #: Rebuilt per layer; everything axis-specific lives inside it, so that
         #: retargeting is one widget swap rather than a hunt for stale children.
         self._body: QWidget | None = None
@@ -486,6 +496,7 @@ class AxisScrubber(QWidget):
         self._provider = self._layer.dataProvider() if self._layer is not None else None
 
         self._search.setVisible(self._layer is not None)
+        self._calendar.setVisible(False)
         if self._layer is None:
             self._search.set_entries([])
             self._heading.setText("<i>No datacube layer selected.</i>")
@@ -539,6 +550,7 @@ class AxisScrubber(QWidget):
 
         self._load_from_layer()
         self._search.set_entries(self._search_entries())
+        self._update_calendar()
         self._update_fit_progress()
 
         if not self._rows:
@@ -581,6 +593,51 @@ class AxisScrubber(QWidget):
         self._loading = True
         try:
             row.set_index(entry.index)
+        finally:
+            self._loading = False
+        row.refresh_labels()
+        self._apply_now()
+
+    def calendar_button(self) -> CalendarButton:
+        return self._calendar
+
+    def _time_row(self) -> AxisSliderRow | None:
+        """The first time axis that has dates on it, which the calendar shows."""
+        return next(
+            (r for r in self._rows if r.axis.is_time and steps_by_day(r.axis, r.steps)), None
+        )
+
+    def _update_calendar(self) -> None:
+        row = self._time_row()
+        self._calendar.setVisible(row is not None)
+        if row is not None:
+            self._calendar.set_days(list(steps_by_day(row.axis, row.steps)), self._current_day(row))
+
+    def _current_day(self, row: AxisSliderRow):
+        for day, indices in steps_by_day(row.axis, row.steps).items():
+            if row.index() in indices:
+                return day
+        return None
+
+    def _follow_calendar(self) -> None:
+        """Keep the calendar's marked day on the slider's."""
+        row = self._time_row()
+        day = self._current_day(row) if row is not None else None
+        if day is not None:
+            self._calendar.show_day(day)
+
+    def _on_day_picked(self, day) -> None:
+        row = self._time_row()
+        if row is None:
+            return
+        indices = steps_by_day(row.axis, row.steps).get(day)
+        if not indices:
+            return
+        # Several slices on one day: stay if the layer is on it already, else the first.
+        index = row.index() if row.index() in indices else indices[0]
+        self._loading = True
+        try:
+            row.set_index(index)
         finally:
             self._loading = False
         row.refresh_labels()
@@ -703,8 +760,9 @@ class AxisScrubber(QWidget):
         self._heading.setText(
             f"<b>{self._layer.name()}</b><br>{view.dataset.path or '/'} · {view.ref.label}"
             + (f" @ {view.snapshot_id[:8]}" if view.snapshot_id else "")
-            + f"<br><span style='color: palette(mid);'>{colours}</span>"
         )
+        # Not a line of its own: it is there for whoever asks, on hover.
+        self._heading.setToolTip(colours)
         if not stretch_is_effective(self._layer):
             # The range is set and ignored, so the slider looks broken while
             # everything upstream of the renderer is fine. Say which knob it is.
@@ -787,6 +845,7 @@ class AxisScrubber(QWidget):
         # pixels are still catching up.
         for row in self._rows:
             row.refresh_labels()
+        self._follow_calendar()
         if any(row.slider.isSliderDown() for row in self._rows):
             # A drag. Redrawing: at most every DEBOUNCE_MS, so the map follows the
             # handle without a read per pixel of travel; the timer is not

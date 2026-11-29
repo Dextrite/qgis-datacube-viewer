@@ -42,6 +42,10 @@ at a time, at 12 pixels per slice, which reaches every day of a long daily axis.
 panel opens by itself when you add a layer from the dialog; open it from the toolbar
 or **Raster → Datacube Viewer → Datacube Panel** otherwise.
 
+The calendar button next to the search box opens a calendar of the time axis: days
+with a slice are bold and the others greyed, the layer's current day is marked, and clicking a
+day jumps to it. A day without data goes to the nearest one that has some.
+
 For a slow or remote store, untick **Redraw while dragging** in the panel: the layer
 is then redrawn once, when you let go of the handle, rather than for slices on the
 way past.
