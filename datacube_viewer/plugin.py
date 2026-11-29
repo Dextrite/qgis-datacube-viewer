@@ -310,9 +310,9 @@ class DatacubeViewerPlugin:
         The dock starts hidden, like the cube dock, and opens on the first pixel
         picked. The right-click entry rides on ``contextMenuAboutToShow``, which
         the canvas emits for any map tool that shows a context menu (Pan, and the
-        Plot Series tool itself), so no tool has to be switched to get at it.
+        dock's pick tool), so no tool has to be switched to get at it.
         """
-        from .gui import ProfileDock, ProfileMapTool
+        from .gui import ProfileDock
 
         canvas = self.iface.mapCanvas()
         self._profile_dock = ProfileDock(self.iface, self.iface.mainWindow())
@@ -320,27 +320,19 @@ class DatacubeViewerPlugin:
         self.iface.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self._profile_dock)
         self._profile_dock.hide()
 
-        icon = _icon("timeseries.png")
+        # The button only shows and hides the panel. Picking pixels is a button in
+        # the panel, whose map tool stays active until another tool is chosen.
         toggle = self._profile_dock.toggleViewAction()
-        toggle.setIcon(icon)
-        toggle.setText("Timeseries Panel")
-        toggle.setToolTip("Show the pixel timeseries picked on the map")
+        toggle.setIcon(_icon("timeseries.png"))
+        toggle.setText("Plot Series")
+        toggle.setToolTip(
+            "Show or hide the Timeseries panel, where pixels picked on the map are plotted"
+        )
         self.iface.addPluginToRasterMenu(PLUGIN_NAME, toggle)
         self._actions.append(toggle)
-
-        self._profile_tool = ProfileMapTool(canvas, self._profile_dock)
-        pick = QAction(icon, "Plot Series", self.iface.mainWindow())
-        pick.setCheckable(True)
-        pick.setToolTip(
-            "Click a datacube layer to add the pixel's values along an axis to the "
-            "Timeseries panel. Right-click for the choice of layer and axis."
-        )
-        pick.triggered.connect(lambda: canvas.setMapTool(self._profile_tool))
-        self._profile_tool.setAction(pick)
-        self.iface.addPluginToRasterMenu(PLUGIN_NAME, pick)
-        self._actions.append(pick)
         if self._toolbar is not None:
-            self._toolbar.addAction(pick)
+            self._toolbar.addAction(toggle)
+        self._profile_tool = self._profile_dock.tool()
 
         canvas.contextMenuAboutToShow.connect(self._on_canvas_menu)
 

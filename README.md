@@ -125,8 +125,8 @@ Details in [Colour range](docs/colour-range.md).
 ### Timeseries
 
 Right-click a datacube layer on the map, **Datacube Viewer: Show Series**, and
-pick an axis, or click with **Plot Series**. Each pick adds a line to the
-**Datacube Timeseries** panel. See [Timeseries](docs/timeseries.md).
+pick an axis, or open the panel with **Plot Series** and turn on **Pick** there to
+click pixels. Each pick adds a line to the **Datacube Timeseries** panel. See [Timeseries](docs/timeseries.md).
 
 ![Three pixels picked on the map, each adding a line to the Timeseries panel, then the hover readout](docs/img/timeseries.gif)
 

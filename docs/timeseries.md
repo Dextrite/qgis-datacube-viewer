@@ -10,9 +10,12 @@ pixel under the click, through every step of that axis, are added to the
 **Datacube Timeseries** panel, and a marker in the line's colour and shape shows the
 pixel on the map. Each pick adds another line, so you can compare places one by one.
 Where several datacube layers cover the click, the menu lists each, with the selected
-layer first. The menu shows with the Pan tool and with **Plot Series** (in the toolbar
-and under **Raster → Datacube Viewer**), which also adds the pixel under a left click
-along the axis the panel is showing.
+layer first. The menu shows with the Pan tool and with the panel's **Pick** tool.
+
+The **Plot Series** button (in the toolbar and under **Raster → Datacube Viewer**)
+shows and hides the panel. **Pick** in the panel's top row switches to a map tool that
+adds the pixel under every left click along the axis the panel is showing; it stays on
+until you choose another map tool or press **Pick** again.
 
 Two options under **Settings → Options → Datacube Viewer → Show Series menu** shape
 the menu. **Layers offered** chooses which layers it lists: the ones *selected* in the

@@ -3,7 +3,7 @@
 Right-click a datacube layer on the map, choose *Datacube Viewer: Show Series*
 and an axis, and the nearest pixel's values along that axis are added to the plot
 here, with a marker on the map in the series' colour and shape. Each pick adds to
-what is there; series are removed from the list below the plot. The *Plot Series*
+what is there; series are removed from the list below the plot. The *Pick* button's
 map tool does the same on a left click, along the axis the panel shows.
 
 The other axes are held where the layer's sliders are when the pixel is picked,
@@ -19,6 +19,7 @@ import io
 import itertools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 from qgis.core import (
@@ -36,6 +37,7 @@ from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QPointF, Qt, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
 from qgis.PyQt.QtWidgets import (
+    QAction,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -60,6 +62,7 @@ from ..core.reader import ReadProgress
 from .axis_panel import axes_for_bands, is_datacube_layer
 from .profile_plot import MAX_SERIES, PlotSeries, ProfilePlot, draw_marker, is_dark, series_colour
 
+_ICON = Path(__file__).resolve().parent.parent / "icons" / "timeseries.png"
 PROFILE_TITLE = "Datacube Timeseries"
 PROFILE_OBJECT_NAME = "DatacubeViewerTimeseriesDock"
 #: The canvas context menu entry.
@@ -69,7 +72,7 @@ MENU_TITLE = f"{PLUGIN_NAME}: Show Series"
 PickCallback = Callable[[QgsRasterLayer, str, "str | None"], None]
 EMPTY_TEXT = (
     f"Right-click a datacube layer on the map and choose “{MENU_TITLE}”, "
-    "or use the Plot Series map tool. Each pixel picked is added here."
+    "or press Pick above and click the map. Each pixel picked is added here."
 )
 
 #: A pick still reading after this long gets a message with its progress.
@@ -363,6 +366,10 @@ class ProfileDock(QgsDockWidget):
         layout.setContentsMargins(4, 4, 4, 4)
 
         bar = QHBoxLayout()
+        self._tool: ProfileMapTool | None = None
+        self._pick_button: QToolButton | None = None
+        if self._canvas is not None:
+            self._add_pick_button(body, bar)
         bar.addWidget(QLabel("Axis:", body))
         self._axis_combo = QComboBox(body)
         self._axis_combo.setToolTip(
@@ -411,7 +418,36 @@ class ProfileDock(QgsDockWidget):
         if self._canvas is not None:
             self._canvas.destinationCrsChanged.connect(self._place_markers)
 
+    def _add_pick_button(self, body: QWidget, bar: QHBoxLayout) -> None:
+        """The *Pick* button: the map tool, on until another tool is chosen."""
+        canvas = self._canvas
+        self._tool = ProfileMapTool(canvas, self)
+        action = QAction(QIcon(str(_ICON)) if _ICON.exists() else QIcon(), "Pick", self)
+        action.setCheckable(True)
+        action.setToolTip(
+            "Click a datacube layer on the map to add the pixel's values along the axis "
+            "shown. Stays on until another map tool is chosen. Right-click for the "
+            "choice of layer and axis."
+        )
+        action.triggered.connect(
+            lambda on: canvas.setMapTool(self._tool) if on else canvas.unsetMapTool(self._tool)
+        )
+        # Keeps the button checked exactly while the tool is the canvas's.
+        self._tool.setAction(action)
+        button = QToolButton(body)
+        button.setDefaultAction(action)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        bar.addWidget(button)
+        self._pick_button = button
+
     # ------------------------------------------------------------ accessors
+    def tool(self) -> ProfileMapTool | None:
+        """The map tool the *Pick* button activates; None without a map canvas."""
+        return self._tool
+
+    def pick_button(self) -> QToolButton | None:
+        return self._pick_button
+
     def plot(self) -> ProfilePlot:
         return self._plot
 

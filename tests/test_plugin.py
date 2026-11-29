@@ -195,7 +195,7 @@ def test_init_gui_registers_and_adds_actions(plugin, iface) -> None:
         # The dock's own toggleViewAction, reused rather than a second action with
         # its own checked state to keep in sync.
         "Datacube Panel",
-        "Timeseries Panel",
+        # Only shows and hides the Timeseries panel; picking is the panel's button.
         "Plot Series",
     ]
     # The plugin owns a named toolbar rather than borrowing the shared Raster one,
@@ -210,6 +210,24 @@ def test_init_gui_registers_and_adds_actions(plugin, iface) -> None:
         "Datacube Panel",
         "Plot Series",
     ]
+
+
+def test_the_series_button_only_toggles_the_panel(plugin, iface) -> None:
+    plugin.initGui()
+    dock = plugin._profile_dock
+    toggle = next(a for _, a in iface.raster_menu if a.text() == "Plot Series")
+    assert toggle is dock.toggleViewAction()
+    toggle.trigger()
+    assert iface.mapCanvas().mapTool() is not dock.tool()
+
+    # The panel's Pick button is what activates the picker, and it stays active.
+    button = dock.pick_button()
+    button.defaultAction().trigger()
+    assert iface.mapCanvas().mapTool() is dock.tool()
+    assert button.defaultAction().isChecked()
+    button.defaultAction().trigger()
+    assert iface.mapCanvas().mapTool() is not dock.tool()
+    assert not button.defaultAction().isChecked()
 
 
 def test_unload_removes_the_ui(plugin, iface) -> None:

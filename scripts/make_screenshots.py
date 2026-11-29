@@ -584,8 +584,8 @@ def _record_timeseries(session: _Session, target: Path) -> None:
     session.canvas.zoomToFullExtent()
     session.redraw()
 
-    button = plugin._toolbar.widgetForAction(plugin._profile_tool.action())
-    button_note = (session.rect(button), "Plot Series: click a pixel", "right")
+    button = dock.pick_button()
+    button_note = (session.rect(button), "Pick: click a pixel", "right")
     plot = dock.plot()
     frames, durations = [], []
 
