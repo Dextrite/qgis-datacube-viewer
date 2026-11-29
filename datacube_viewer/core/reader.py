@@ -277,7 +277,10 @@ class DatasetReader:
         if yx is None:
             raise ReadError(f"Variable {info.name!r} has no identifiable y/x axes: {info.dims}")
         yi, xi = yx
-        row_slice, col_slice = window.as_slices()
+        # A cropped level counts its pixels from the crop; the array from its corner.
+        ox, oy = level.origin
+        row_slice = slice(window.row_off + oy, window.row_end + oy)
+        col_slice = slice(window.col_off + ox, window.col_end + ox)
 
         idx: list[Any] = []
         for axis, dim in enumerate(info.dims):
@@ -311,7 +314,13 @@ class DatasetReader:
             level.path,
             variable,
             tuple(sorted(indices.items())),
-            (window.col_off, window.row_off, window.width, window.height),
+            # In the array's own pixels: two crops of one dataset must not share.
+            (
+                window.col_off + level.origin[0],
+                window.row_off + level.origin[1],
+                window.width,
+                window.height,
+            ),
         )
         cached = self._cache.get(key) if use_cache else None
         if cached is not None:

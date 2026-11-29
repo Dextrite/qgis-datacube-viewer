@@ -528,7 +528,9 @@ class DatacubeViewerPlugin:
         from .gui import DatacubeLoadDialog
 
         if self._load_dialog is None:
-            self._load_dialog = DatacubeLoadDialog(self.iface.mainWindow())
+            self._load_dialog = DatacubeLoadDialog(
+                self.iface.mainWindow(), canvas=self.iface.mapCanvas()
+            )
             self._load_dialog.layersRequested.connect(self._on_layers_requested)
             self._load_dialog.finished.connect(self._on_dialog_closed)
             self._load_dialog.skipRemainingRequested.connect(self._skip_remaining)

@@ -112,6 +112,9 @@ class LayerUri:
     nodata: tuple[float, ...] | None = None
     #: Force a store kind instead of sniffing it ("icechunk" or "zarr").
     kind: str | None = None
+    #: ``(xmin, ymin, xmax, ymax)`` in the dataset's CRS: the layer shows only
+    #: this part of the dataset, grown to whole pixels. None is all of it.
+    bbox: tuple[float, float, float, float] | None = None
 
     # -- effective ref ----------------------------------------------------
     @property
@@ -156,6 +159,8 @@ class LayerUri:
             parts.append(f"nodata={_encode(encode_nodata(self.nodata))}")
         if self.kind:
             parts.append(f"kind={self.kind}")
+        if self.bbox is not None:
+            parts.append(f"bbox={_encode(encode_bbox(self.bbox))}")
         return "&".join(parts)
 
     def __str__(self) -> str:  # pragma: no cover - trivial
@@ -220,6 +225,23 @@ def _parse_steps(name: str, text: str) -> tuple[int, ...]:
             raise UriError(f"Subset of {name!r} has an empty or negative run {chunk!r}.")
         out.update(range(low, high + 1))
     return tuple(sorted(out))
+
+
+def encode_bbox(bbox: tuple[float, float, float, float]) -> str:
+    """``xmin,ymin,xmax,ymax``, each as the shortest text that reads back exactly."""
+    return ",".join(repr(float(value)) for value in bbox)
+
+
+def decode_bbox(text: str) -> tuple[float, float, float, float]:
+    """Parse :func:`encode_bbox`. Raises :class:`UriError` on malformed input."""
+    parts = [part.strip() for part in text.split(",")]
+    try:
+        xmin, ymin, xmax, ymax = (float(part) for part in parts)
+    except ValueError as exc:
+        raise UriError(f"The extent must be 'xmin,ymin,xmax,ymax', got {text!r}.") from exc
+    if not all(map(math.isfinite, (xmin, ymin, xmax, ymax))) or xmax <= xmin or ymax <= ymin:
+        raise UriError(f"The extent {text!r} is empty or not a number.")
+    return xmin, ymin, xmax, ymax
 
 
 def encode_subset(subset: Mapping[str, tuple[int, ...]]) -> str:
@@ -365,4 +387,5 @@ def decode_uri(uri: str) -> LayerUri:
         crs_override=fields.get("crs") or None,
         nodata=_parse_nodata(fields["nodata"]) if "nodata" in fields else None,
         kind=(fields.get("kind") or None),
+        bbox=decode_bbox(fields["bbox"]) if fields.get("bbox") else None,
     )

@@ -486,6 +486,34 @@ def test_build_uri_reflects_the_widgets(connected, store_uri, fixture_info) -> N
     assert uri.snapshot_id == fixture_info.latest_snapshot
 
 
+def test_the_extent_to_crop_to_is_part_of_the_uri_once_ticked(connected) -> None:
+    from dataclasses import replace
+
+    from datacube_viewer.selection import validate
+
+    box = connected._dataset.bbox
+    assert connected.build_uri().bbox is None  # off until it is ticked
+
+    half = (box.xmin, box.ymin, box.xmin + box.width / 2, box.ymax)
+    connected._set_crop(half)
+    QgsApplication.processEvents()
+    uri = connected.build_uri()
+    assert uri.bbox == pytest.approx(half)
+    assert "pixels of" in connected._crop_note.text()
+
+    # The whole extent is no crop, so it is not written into the source.
+    connected._set_crop((box.xmin, box.ymin, box.xmax, box.ymax))
+    assert connected.build_uri().bbox is None
+
+    # An extent that misses the dataset cannot be loaded.
+    far = (box.xmax + 10, box.ymax + 10, box.xmax + 20, box.ymax + 20)
+    issues = validate(connected._store, replace(uri, bbox=far))
+    assert any(issue.is_error and issue.field == "extent" for issue in issues)
+
+    connected._crop_box.setChecked(False)
+    assert connected.build_uri().bbox is None
+
+
 def test_add_emits_one_uri_per_variable(connected) -> None:
     """The default: three ticked variables become three single-band layers."""
     emitted: list[tuple] = []

@@ -18,8 +18,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from qgis.core import QgsSettings
-from qgis.gui import QgsCheckableComboBox, QgsProjectionSelectionWidget
+from qgis.core import QgsCoordinateReferenceSystem, QgsRectangle, QgsSettings
+from qgis.gui import QgsCheckableComboBox, QgsExtentGroupBox, QgsProjectionSelectionWidget
 from qgis.PyQt.QtCore import Qt, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import QBrush, QGuiApplication, QPalette, QPixmap
 from qgis.PyQt.QtWidgets import (
@@ -47,6 +47,7 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from ..core import (
+    BBox,
     DatacubeError,
     DatasetInfo,
     RefSpec,
@@ -251,9 +252,16 @@ class DatacubeLoadDialog(QDialog):
     #: from the same drop are not opened. Emitted before the dialog closes.
     skipRemainingRequested = pyqtSignal()
 
-    def __init__(self, parent: QWidget | None = None, initial: LayerUri | None = None):
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        initial: LayerUri | None = None,
+        canvas=None,
+    ):
         super().__init__(parent)
         self.setWindowTitle("Add Datacube Layer")
+        #: The map canvas the extent can be taken from or drawn on, if there is one.
+        self._canvas = canvas
 
         self._refs: RepositoryRefs | None = None
         #: "icechunk" or "zarr", decided by sniffing when Connect is pressed.
@@ -454,7 +462,7 @@ class DatacubeLoadDialog(QDialog):
         self._crs_override_check.stateChanged.connect(self._on_crs_override_toggled)
         self._crs_widget = QgsProjectionSelectionWidget()
         self._crs_widget.setEnabled(False)
-        self._crs_widget.crsChanged.connect(lambda _: self._refresh())
+        self._crs_widget.crsChanged.connect(lambda _: self._on_crs_changed())
         crs_row.addWidget(self._crs_override_check)
         crs_row.addWidget(self._crs_widget, 1)
         form.addRow("", crs_row)
@@ -462,7 +470,29 @@ class DatacubeLoadDialog(QDialog):
         self._extent_label = QLabel("—")
         self._extent_label.setStyleSheet("color: palette(mid);")
         form.addRow("Extent", self._extent_label)
+        form.addRow(self._build_crop_group())
+        form.addRow(self._crop_note)
         return group
+
+    def _build_crop_group(self) -> QgsExtentGroupBox:
+        """Crop the layer to a part of the dataset: typed, from the map or drawn."""
+        box = QgsExtentGroupBox()
+        box.setTitleBase("Crop to extent")
+        box.setCheckable(True)
+        box.setChecked(False)
+        box.setCollapsed(True)
+        box.setToolTip("Load only this part of the dataset, grown to whole pixels.")
+        if self._canvas is not None:
+            box.setMapCanvas(self._canvas)
+        box.extentChanged.connect(self._on_crop_changed)
+        box.extentChanged.connect(self._retitle_crop)
+        box.toggled.connect(self._retitle_crop)
+        box.toggled.connect(self._on_crop_changed)
+        self._crop_box = box
+        self._crop_note = QLabel("")
+        self._crop_note.setStyleSheet("color: palette(mid);")
+        self._crop_note.setWordWrap(True)
+        return box
 
     def _build_bands_group(self) -> QGroupBox:
         group = QGroupBox("Bands")
@@ -944,6 +974,8 @@ class DatacubeLoadDialog(QDialog):
                 self._dataset_combo.setCurrentIndex(index)
 
         self._on_dataset_changed()
+        if pending is not None and pending.bbox is not None:
+            self._set_crop(pending.bbox)
 
     def _on_dataset_changed(self) -> None:
         if self._loading or self._store is None:
@@ -968,6 +1000,8 @@ class DatacubeLoadDialog(QDialog):
             if dataset is None:
                 self._crs_label.setText("—")
                 self._extent_label.setText("—")
+                self._crop_box.setChecked(False)
+                self._crop_box.setEnabled(False)
                 return
 
             from ..provider.context import choose_bands
@@ -1021,9 +1055,94 @@ class DatacubeLoadDialog(QDialog):
             )
             if not dataset.crs.is_known and not self._crs_override_check.isChecked():
                 self._crs_override_check.setChecked(True)
+            self._reset_crop(dataset)
         finally:
             self._loading = False
         self._search.set_entries(self._search_entries())
+
+    # ----------------------------------------------------------------- crop
+    def _crop_crs(self) -> QgsCoordinateReferenceSystem:
+        """The CRS the dataset's coordinates are in: the override, if one is set."""
+        if self._crs_override_check.isChecked() and self._crs_widget.crs().isValid():
+            return self._crs_widget.crs()
+        if self._dataset is not None and self._dataset.crs.is_known:
+            return QgsCoordinateReferenceSystem(self._dataset.crs.definition)
+        return QgsCoordinateReferenceSystem()
+
+    def _reset_crop(self, dataset: DatasetInfo) -> None:
+        """A new dataset: the extent is all of it again, and not applied."""
+        crs = self._crop_crs()
+        box = dataset.bbox
+        whole = QgsRectangle(box.xmin, box.ymin, box.xmax, box.ymax)
+        self._crop_box.setChecked(False)
+        # Without a CRS an extent from the map cannot be put into the dataset's.
+        self._crop_box.setEnabled(crs.isValid())
+        if crs.isValid():
+            self._crop_box.setOutputCrs(crs)
+            self._crop_box.setOriginalExtent(whole, crs)
+            self._crop_box.setOutputExtentFromOriginal()
+        # Last, as setting the extent can tick the box: no crop unless asked for.
+        self._crop_box.setChecked(False)
+        self._retitle_crop()
+        self._update_crop_note()
+
+    def _crop_bbox(self) -> tuple[float, float, float, float] | None:
+        """The extent to crop to, in the dataset's CRS; None when it is not cropped.
+
+        Also None when the extent takes in the whole dataset, which is no crop.
+        """
+        if not self._crop_box.isEnabled() or not self._crop_box.isChecked():
+            return None
+        rect = self._crop_box.outputExtent()
+        if rect.isNull() or rect.isEmpty():
+            return None
+        bbox = (rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum())
+        dataset = self._dataset
+        if dataset is not None and dataset.snap(BBox(*bbox)) == dataset.bbox:
+            return None
+        return bbox
+
+    def _cropped_dataset(self, bbox) -> DatasetInfo | None:
+        """The dataset as the crop leaves it, or None when the extent misses it."""
+        if self._dataset is None or bbox is None:
+            return self._dataset
+        snapped = self._dataset.snap(BBox(*bbox))
+        return self._dataset.cropped(snapped) if snapped is not None else None
+
+    def _update_crop_note(self) -> None:
+        dataset = self._dataset
+        bbox = self._crop_bbox()
+        if dataset is None or bbox is None:
+            self._crop_note.setText("")
+            return
+        cropped = self._cropped_dataset(bbox)
+        if cropped is None:
+            self._crop_note.setText("The extent does not overlap the dataset.")
+            return
+        base, whole = cropped.base, dataset.base
+        self._crop_note.setText(
+            f"{base.width} × {base.height} pixels of {whole.width} × {whole.height} "
+            f"at the finest level ({cropped.bbox.xmin:.1f}, {cropped.bbox.ymin:.1f} → "
+            f"{cropped.bbox.xmax:.1f}, {cropped.bbox.ymax:.1f})"
+        )
+
+    def _retitle_crop(self, *_args) -> None:
+        """QGIS appends "(current: ...)" to the title, in the user's language; ours is not."""
+        self._crop_box.setTitle("Crop to extent")
+
+    def _on_crop_changed(self, *_args) -> None:
+        if self._loading:
+            return
+        self._update_crop_note()
+        self._refresh()
+
+    def _set_crop(self, bbox: tuple[float, float, float, float]) -> None:
+        """Crop to ``bbox`` (the dataset's CRS), as when a layer's source is reopened."""
+        crs = self._crop_crs()
+        if not crs.isValid():
+            return
+        self._crop_box.setOutputExtentFromUser(QgsRectangle(*bbox), crs)
+        self._crop_box.setChecked(True)
 
     # --------------------------------------------------------------- search
     def _search_entries(self) -> list[SearchEntry]:
@@ -1073,6 +1192,11 @@ class DatacubeLoadDialog(QDialog):
                 self._band_list.setCurrentItem(item)
                 self._band_list.scrollToItem(item)
                 return
+
+    def _on_crs_changed(self) -> None:
+        if self._dataset is not None and self._crop_crs().isValid() and not self._loading:
+            self._crop_box.setOutputCrs(self._crop_crs())
+        self._refresh()
 
     def _on_crs_override_toggled(self) -> None:
         self._crs_widget.setEnabled(self._crs_override_check.isChecked())
@@ -1131,6 +1255,7 @@ class DatacubeLoadDialog(QDialog):
             else None,
             crs_override=self._crs_override_text(),
             kind=self._kind,
+            bbox=self._crop_bbox(),
         )
 
     def _refresh(self) -> None:
@@ -1195,7 +1320,11 @@ class DatacubeLoadDialog(QDialog):
         # and resamples — no metadata walk, and so no PROJ. Describing the store on
         # the worker is what crashed QGIS with an access violation inside
         # proj_create; see core.crs.
-        reader = DatasetReader(self._handle, self._dataset)
+        dataset = self._cropped_dataset(uri.bbox)
+        if dataset is None:  # an extent that misses the dataset: nothing to show
+            self._set_preview(None)
+            return
+        reader = DatasetReader(self._handle, dataset)
 
         def job() -> PreviewResult:
             return render_thumbnail(reader, bands, indices)

@@ -8,12 +8,12 @@ to build, safe to keep on a widget, and trivially comparable in tests.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from numbers import Integral
 from typing import Any, Literal
 
-from .geometry import Affine, BBox
+from .geometry import Affine, BBox, bounds_from_window, window_from_bounds
 
 RefKind = Literal["branch", "tag", "snapshot"]
 
@@ -455,6 +455,11 @@ class LevelInfo:
     #: Nominal decimation relative to the finest level, from the ``multiscales``
     #: attribute. Informational only — resolution comes from ``transform``.
     nominal_scale: tuple[float, float] = (1.0, 1.0)
+    #: ``(col, row)`` of this level's first pixel in the stored array. Zero for
+    #: a level as stored; set where the dataset is cropped, so that the level's
+    #: own pixels, transform and bounds are the crop's while the reads still
+    #: land on the right part of the array.
+    origin: tuple[int, int] = (0, 0)
 
     @property
     def xres(self) -> float:
@@ -538,6 +543,44 @@ class DatasetInfo:
             if isinstance(value, str) and value.strip():
                 return value
         return self.name
+
+    def snap(self, bounds: BBox) -> BBox | None:
+        """``bounds`` grown to whole pixels of the base level and kept inside the
+        dataset, or None when they do not overlap it."""
+        base = self.base
+        window = window_from_bounds(base.transform, bounds).clamp(base.width, base.height)
+        if window.is_empty:
+            return None
+        return bounds_from_window(base.transform, window)
+
+    def cropped(self, bounds: BBox) -> DatasetInfo:
+        """The part of the dataset inside ``bounds``, as a dataset of its own.
+
+        Every level keeps the pixels that cover ``bounds`` (the base level exactly
+        those of :meth:`snap`, a coarser one the ones that reach into it, so its edge
+        can lie up to a pixel of that level outside). Each level's size, transform
+        and bounds become the crop's, and its ``origin`` records where it sits in the
+        stored array: everything that reads through the dataset, the layer's extent,
+        the statistics and the pixel picks included, then sees only the crop.
+
+        Raises ``ValueError`` when ``bounds`` leave nothing of a level.
+        """
+        levels = []
+        for level in self.levels:
+            window = window_from_bounds(level.transform, bounds).clamp(level.width, level.height)
+            if window.is_empty:
+                raise ValueError(f"The extent leaves nothing of level {level.name!r}.")
+            levels.append(
+                replace(
+                    level,
+                    width=window.width,
+                    height=window.height,
+                    transform=level.transform.translated(window.col_off, window.row_off),
+                    bbox=bounds_from_window(level.transform, window),
+                    origin=(level.origin[0] + window.col_off, level.origin[1] + window.row_off),
+                )
+            )
+        return replace(self, levels=tuple(levels))
 
     def level_by_name(self, name: str) -> LevelInfo | None:
         for level in self.levels:

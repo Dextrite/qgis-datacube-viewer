@@ -72,6 +72,10 @@ class AxisIndexError(DatacubeError):
     """An index lies outside its axis."""
 
 
+class ExtentError(DatacubeError):
+    """The extent a layer is cropped to does not overlap the dataset."""
+
+
 class CrsResolutionError(MetadataError):
     """No CRS could be determined and no override was supplied."""
 

@@ -34,7 +34,14 @@ def test_every_mode_is_handled() -> None:
 
 
 @pytest.fixture
-def tree(qgis_app):
+def qgis(request):
+    """QGIS for the tests that need it; they skip where it is not installed."""
+    pytest.importorskip("qgis.core")
+    return request.getfixturevalue("qgis_app")
+
+
+@pytest.fixture
+def tree(qgis):
     from qgis.core import QgsProject, QgsVectorLayer
 
     project = QgsProject.instance()
@@ -68,7 +75,7 @@ def test_the_batch_is_expanded_by_the_mode(tree) -> None:
 
 
 @pytest.mark.gui
-def test_first_and_last_follow_the_panel_not_the_order_made(qgis_app) -> None:
+def test_first_and_last_follow_the_panel_not_the_order_made(qgis) -> None:
     from qgis.core import QgsProject, QgsVectorLayer
 
     project = QgsProject.instance()
@@ -87,7 +94,7 @@ def test_first_and_last_follow_the_panel_not_the_order_made(qgis_app) -> None:
 
 
 @pytest.mark.gui
-def test_the_setting_is_read_and_unknown_values_fall_back(qgis_app) -> None:
+def test_the_setting_is_read_and_unknown_values_fall_back(qgis) -> None:
     from qgis.core import QgsSettings
 
     from datacube_viewer import settings

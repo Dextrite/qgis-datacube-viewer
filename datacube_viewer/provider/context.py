@@ -24,10 +24,12 @@ from ..core import (
     AxisIndexError,
     AxisInfo,
     AxisSubset,
+    BBox,
     CrsInfo,
     DatacubeError,
     DatasetInfo,
     DatasetReader,
+    ExtentError,
     NoDatasetsError,
     NoSuchAxisError,
     NoSuchVariableError,
@@ -331,6 +333,17 @@ class LayerContext:
         ):
             raise error
 
+        bbox = None
+        if uri.bbox is not None:
+            snapped = dataset.snap(BBox(*uri.bbox))
+            if snapped is None:
+                raise ExtentError(
+                    f"The extent {tuple(uri.bbox)} does not overlap {dataset.path!r}, which "
+                    f"covers {tuple(dataset.bbox)} (in the dataset's CRS)."
+                )
+            dataset = dataset.cropped(snapped)
+            bbox = tuple(snapped)
+
         self._handle = handle
         self._store = store
         self._dataset = dataset
@@ -347,6 +360,7 @@ class LayerContext:
             bands=self._bands,
             indices=dict(self._indices),
             subset=subset,
+            bbox=bbox,
         )
 
     @classmethod
@@ -467,7 +481,7 @@ class LayerContext:
 
     def set_dataset(self, path: str) -> None:
         with self._lock:
-            self._load(replace(self._uri, dataset=path, bands=(), indices={}, subset={}))
+            self._load(replace(self._uri, dataset=path, bands=(), indices={}, subset={}, bbox=None))
 
     def reload(self) -> None:
         """Re-resolve the ref and drop caches — the explicit 'the branch moved' action."""

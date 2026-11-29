@@ -20,7 +20,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from .core import DatasetInfo, StoreInfo
+from .core import BBox, DatasetInfo, StoreInfo
 from .core.crs import is_authority_code
 from .core.reader import RESAMPLING_METHODS
 from .layeruri import LEVEL_STRATEGIES, LayerUri
@@ -166,6 +166,24 @@ def _validate_bands(
                 )
             )
     return out
+
+
+def _validate_extent(dataset: DatasetInfo, uri: LayerUri) -> list[Issue]:
+    """An extent to crop to must leave something of the dataset."""
+    if uri.bbox is None or dataset.snap(BBox(*uri.bbox)) is not None:
+        return []
+    box = dataset.bbox
+    return [
+        Issue(
+            "error",
+            "extent",
+            "The extent to crop to does not overlap the dataset.",
+            hint=(
+                f"The dataset covers {box.xmin:.1f}, {box.ymin:.1f} to "
+                f"{box.xmax:.1f}, {box.ymax:.1f}, in its own CRS."
+            ),
+        )
+    ]
 
 
 def _validate_subset(dataset: DatasetInfo, uri: LayerUri) -> list[Issue]:
@@ -354,6 +372,7 @@ def validate(store: StoreInfo, uri: LayerUri, combine: bool = True) -> list[Issu
     issues += _validate_crs(dataset, uri)
     issues += _validate_bands(dataset, uri.bands, combine)
     issues += _validate_subset(dataset, uri)
+    issues += _validate_extent(dataset, uri)
     issues += _validate_indices(dataset, uri)
     issues += _validate_levels(dataset, uri)
 

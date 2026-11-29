@@ -64,6 +64,26 @@ them, and the colour range fitted to the whole cube is fitted to them (see
 [Colour range](colour-range.md)). The subset is saved with the layer, in its source
 (`subset=time=12..23,sensor=0;2`).
 
+## Cropping to an extent
+
+Under **Dataset** in the dialog, tick **Crop to extent** to load only part of the
+map. Type the bounds, take them from the map canvas, draw them on the map or start
+from the whole dataset, in the dataset's own CRS. The layer then covers only that
+part: zooming to it, its extent, the colour range fitted to the whole cube and the
+preview all follow it, and so do the timeseries picks, which can only be made inside.
+The extent is grown to whole pixels of the finest level, and the dialog says how many
+that leaves; coarser pyramid levels show it to within one of their own pixels. It is
+saved with the layer, in its source (`bbox=xmin,ymin,xmax,ymax`).
+
+This does not need the store to be chunked in space. A layer only ever reads the part
+of the data a map draw asks for, so a crop never loads more than the whole dataset
+would, nor reads anything just to throw it away. What a crop adds is the extent and the
+colour range, which no longer reach into land, ocean or nodata you do not care about.
+It also saves reading where the store is chunked in space or laid out so that a window
+can be read on its own, since the colour range then no longer has to read every chunk
+of the cube. A store with one chunk over the whole area reads the same chunks either
+way.
+
 ## Search
 
 The search box at the top of the panel jumps to a slice or a variable: type part of

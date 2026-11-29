@@ -94,6 +94,7 @@ The plugin adds four buttons to the toolbar, and the same entries under
 - One colour range over the whole cube, or per slice.
 - Drag and drop data from your file manager onto QGIS, one or many at once.
 - Load a subset of each axis: a date range, or a selection of sensors.
+- Crop a layer to an extent: typed, from the map canvas or drawn on it.
 - Inspect the layer's metadata, as `ncdump -h` would.
 
 | Pick a store, a version and the variables | Scrub through the axes |
