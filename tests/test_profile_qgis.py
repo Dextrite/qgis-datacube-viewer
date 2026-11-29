@@ -291,6 +291,26 @@ def test_right_clicking_a_marker_offers_to_remove_its_series(dock, canvas, layer
     assert dock.plot().emphasis() == frozenset()
 
 
+def test_the_list_removes_the_selected_rows_on_delete_or_from_its_menu(dock, layers) -> None:
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtGui import QKeySequence
+
+    for col in range(3):
+        assert dock.pick(layers["cube"], "time", _point(col, 1))
+    rows = dock.series_list()
+    action = dock._remove_action
+    assert action in rows.actions()
+    assert action.shortcut() == QKeySequence(QKeySequence.StandardKey.Delete)
+    assert action.shortcutContext() == Qt.ShortcutContext.WidgetShortcut
+    assert rows.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
+
+    rows.topLevelItem(0).setSelected(True)
+    rows.topLevelItem(2).setSelected(True)
+    action.trigger()
+    assert [s.label for s in dock.plot().series()] == ["#2 cube"]
+    assert dock.series_count() == 1 and rows.topLevelItemCount() == 1
+
+
 def test_a_variable_picked_by_name_reads_only_it(dock, layers) -> None:
     assert dock.pick(layers["both"], "time", _point(3, 4), variable="humidity")
     assert [s.label for s in dock.plot().series()] == ["#1 both · humidity"]

@@ -44,7 +44,8 @@ drag to pan and double-click to see everything again. Pointing at a line, or at 
 in the list, draws it thicker with larger points, fades the others and enlarges its
 pixel's marker on the map. Pointing at a marker on the map does the same the other
 way round, singling out the lines of that pixel. Untick a series to hide it, and **Remove** or **Clear** to
-take it off the plot and the map. Right-clicking a marker on the map offers **Remove
+take it off the plot and the map; **Del**, or right-click in the list, removes the
+selected rows. Right-clicking a marker on the map offers **Remove
 Series** for that pixel's lines. There is no limit to the number of lines. Colours and
 marker shapes repeat after the palette's last colour, with another shape each round.
 **Style** switches the palette, categorical (the default, a colour-blind safe one,

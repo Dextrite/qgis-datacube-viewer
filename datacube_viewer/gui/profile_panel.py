@@ -36,7 +36,7 @@ from qgis.core import (
 from qgis.gui import QgsDockWidget, QgsMapToolEmitPoint, QgsVertexMarker
 from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QEvent, QPointF, Qt, QTimer, pyqtSignal
-from qgis.PyQt.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
+from qgis.PyQt.QtGui import QColor, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap
 from qgis.PyQt.QtWidgets import (
     QAction,
     QComboBox,
@@ -434,6 +434,15 @@ class ProfileDock(QgsDockWidget):
         self._list.setRootIsDecorated(False)
         self._list.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self._list.itemChanged.connect(self._on_item_changed)
+        # Remove, on Del and in the right-click menu, for the selected rows.
+        self._remove_action = QAction("Remove", self._list)
+        self._remove_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Delete))
+        self._remove_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        self._remove_action.setToolTip("Remove the selected series")
+        self._remove_action.triggered.connect(self.remove_selected)
+        self._list.addAction(self._remove_action)
+        self._list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._list.customContextMenuRequested.connect(self._on_list_menu)
         # Pointing at a row, like pointing at a line, singles it out.
         self._list.setMouseTracking(True)
         self._list.itemEntered.connect(self._on_row_entered)
@@ -752,6 +761,18 @@ class ProfileDock(QgsDockWidget):
             return
         pick = self.pick_under(point)
         self._emphasise(pick.keys if pick is not None else None)
+
+    def _on_list_menu(self, pos) -> None:
+        """Right-click on a row: remove it, or the whole selection it belongs to."""
+        item = self._list.itemAt(pos)
+        if item is not None and not item.isSelected():
+            self._list.clearSelection()
+            item.setSelected(True)
+        if not self._list.selectedItems():
+            return
+        menu = QMenu(self._list)
+        menu.addAction(self._remove_action)
+        menu.exec(self._list.viewport().mapToGlobal(pos))
 
     def _on_row_entered(self, item: QTreeWidgetItem, _column: int) -> None:
         self._emphasise(item.data(0, Qt.ItemDataRole.UserRole))
