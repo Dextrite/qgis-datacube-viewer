@@ -350,6 +350,8 @@ class _Series:
     profile: PixelProfile
     plot: PlotSeries
     multi_band: bool
+    #: The label it was given when picked, for when its name is cleared.
+    default_label: str = ""
 
 
 def _held_text(fixed, labels=None) -> str:
@@ -436,6 +438,15 @@ class ProfileDock(QgsDockWidget):
         self._list.setRootIsDecorated(False)
         self._list.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self._list.itemChanged.connect(self._on_item_changed)
+        # A series is named by double-clicking its first cell (or F2 on the row).
+        self._list.setEditTriggers(QTreeWidget.EditTrigger.NoEditTriggers)
+        self._list.itemDoubleClicked.connect(self._on_item_double_clicked)
+        rename = QAction("Rename", self._list)
+        rename.setShortcut(QKeySequence(Qt.Key.Key_F2))
+        rename.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        rename.triggered.connect(self._rename_current)
+        self._list.addAction(rename)
+        self._rename_action = rename
         # Remove, on Del and in the right-click menu, for the selected rows.
         self._remove_action = QAction("Remove", self._list)
         self._remove_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Delete))
@@ -710,7 +721,7 @@ class ProfileDock(QgsDockWidget):
                 values=profile.values,
                 step_labels=profile.scale.labels,
             )
-            self._series[key] = _Series(key, pick, profile, plot, multi)
+            self._series[key] = _Series(key, pick, profile, plot, multi, label)
             pick.keys.append(key)
         self._picks.append(pick)
         self._make_marker(pick)
@@ -948,7 +959,9 @@ class ProfileDock(QgsDockWidget):
                 ]
             )
             item.setData(0, Qt.ItemDataRole.UserRole, series.key)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setFlags(
+                item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEditable
+            )
             item.setCheckState(
                 0, Qt.CheckState.Checked if series.plot.visible else Qt.CheckState.Unchecked
             )
@@ -967,8 +980,33 @@ class ProfileDock(QgsDockWidget):
         series = self._series.get(item.data(0, Qt.ItemDataRole.UserRole))
         if series is None or column != 0:
             return
+        # One signal for the checkbox and for the name: told apart by what changed.
+        name = item.text(0).strip() or series.default_label
+        if name != series.plot.label:
+            series.plot.label = name
+            self._list.blockSignals(True)
+            item.setText(0, name)  # an emptied name is back to the default
+            self._list.blockSignals(False)
         series.plot.visible = item.checkState(0) == Qt.CheckState.Checked
         self._refresh_plot(keep_view=True)
+
+    def _on_item_double_clicked(self, item: QTreeWidgetItem, column: int) -> None:
+        if column == 0:
+            self._list.editItem(item, 0)
+
+    def rename(self, key: int, name: str) -> None:
+        """Name series ``key``; an empty name restores the one it was picked with."""
+        series = self._series.get(key)
+        if series is None:
+            return
+        series.plot.label = name.strip() or series.default_label
+        self._rebuild_list()
+        self._refresh_plot(keep_view=True)
+
+    def _rename_current(self) -> None:
+        item = self._list.currentItem()
+        if item is not None:
+            self._list.editItem(item, 0)
 
     def _refresh_plot(self, *_args, keep_view: bool = False) -> None:
         axis = self.current_axis()

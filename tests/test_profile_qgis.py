@@ -328,6 +328,33 @@ def test_series_go_with_their_layer(dock, canvas, layers) -> None:
     assert dock.series_count() == 0 and _markers(canvas) == []
 
 
+def test_a_series_is_named_in_the_list_and_an_empty_name_restores_it(dock, layers) -> None:
+    from qgis.PyQt.QtCore import Qt
+
+    assert dock.pick(layers["cube"], "time", _point(2, 1))
+    rows = dock.series_list()
+    item = rows.topLevelItem(0)
+    # Editing needs the item to allow it, and only the first cell opens an editor.
+    assert item.flags() & Qt.ItemFlag.ItemIsEditable
+    assert rows.editTriggers() == rows.EditTrigger.NoEditTriggers
+
+    item.setText(0, "  Forest plot ")  # what the editor does on accept
+    series = dock.plot().series()[0]
+    assert series.label == "Forest plot" and rows.topLevelItem(0).text(0) == "Forest plot"
+    assert "Forest plot" in dock.plot().readout(0.0, [(series, 0)])
+    assert any("Forest plot" in row for row in dock.rows()[1:])
+
+    rows.topLevelItem(0).setText(0, "")
+    assert dock.plot().series()[0].label == "#1 cube"
+    assert rows.topLevelItem(0).text(0) == "#1 cube"
+
+    dock.rename(series.key, "Meadow")
+    assert dock.plot().series()[0].label == "Meadow" and rows.topLevelItem(0).text(0) == "Meadow"
+    # Ticking the box leaves the name alone.
+    rows.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
+    assert dock.plot().series()[0].label == "Meadow" and not dock.plot().series()[0].visible
+
+
 def test_a_variable_picked_by_name_reads_only_it(dock, layers) -> None:
     assert dock.pick(layers["both"], "time", _point(3, 4), variable="humidity")
     assert [s.label for s in dock.plot().series()] == ["#1 both · humidity"]
