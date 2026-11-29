@@ -67,6 +67,19 @@ def set_plot_series_menu(layers: str, levels: str) -> None:
 SERIES_HIDDEN_COLUMNS_KEY = f"{_PREFIX}/plot_series/hidden_columns"
 
 
+#: Key of the colour palette of the Timeseries plot. Whether it exists is the plot's
+#: business: an unknown one falls back to the default there.
+SERIES_PALETTE_KEY = f"{_PREFIX}/plot_series/palette"
+
+
+def series_palette() -> str:
+    return str(QgsSettings().value(SERIES_PALETTE_KEY, "default") or "default")
+
+
+def set_series_palette(key: str) -> None:
+    QgsSettings().setValue(SERIES_PALETTE_KEY, key)
+
+
 def hidden_series_columns() -> frozenset[str]:
     value = QgsSettings().value(SERIES_HIDDEN_COLUMNS_KEY, "")
     return frozenset(name for name in str(value or "").split(",") if name)

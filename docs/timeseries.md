@@ -40,10 +40,14 @@ numeric axis is spaced by value; other axes, such as sensor names, step evenly.
 ## The plot
 
 Hover to read every line's value at that step, scroll to zoom the horizontal axis,
-drag to pan and double-click to see everything again. Untick a series to hide it, and
-**Remove** or **Clear** to take it off the plot and the map. The plot holds up to
-eight lines, so the colours stay distinguishable. Series along different axes are
-kept apart: **Axis** switches which ones are plotted. **Export** copies the values to
+drag to pan and double-click to see everything again. Pointing at a line, or at its row
+in the list, draws it thicker with larger points, fades the others and enlarges its
+pixel's marker on the map. Untick a series to hide it, and **Remove** or **Clear** to
+take it off the plot and the map. There is no limit to the number of lines. Colours and
+marker shapes repeat after the palette's last colour, with another shape each round.
+**Style** switches the palette, categorical (the default, a colour-blind safe one,
+Tableau 10) or sequential (Viridis, Plasma); the choice is remembered. Series along
+different axes are kept apart: **Axis** switches which ones are plotted. **Export** copies the values to
 the clipboard or saves them as CSV (one row per series and step), or saves the plot
 as an image.
 

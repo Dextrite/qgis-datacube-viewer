@@ -183,6 +183,73 @@ def test_the_slice_column_names_the_held_label_when_there_is_one() -> None:
     assert _held_text(fixed) == "sensor=1, time=3"
 
 
+def test_there_is_no_limit_on_series_and_colours_repeat_with_another_shape(dock, layers) -> None:
+    from datacube_viewer.gui.profile_plot import active_palette, series_colour, series_marker
+
+    for i in range(10):
+        assert dock.pick(layers["cube"], "time", _point(i % NX, 1))
+    series = dock.plot().series()
+    assert len(series) == 10 and [s.slot for s in series] == list(range(10))
+    size = len(active_palette().colours)
+    assert series_colour(0, False) == series_colour(size, False)
+    assert series_marker(0) != series_marker(size)
+
+
+def test_the_palette_is_chosen_remembered_and_recolours_the_markers(dock, canvas, layers) -> None:
+    from datacube_viewer import settings
+    from datacube_viewer.gui.profile_plot import series_colour, use_palette
+
+    try:
+        assert dock.pick(layers["cube"], "time", _point(2, 1))
+        before = series_colour(0, False)
+        dock.set_palette("viridis")
+        assert settings.series_palette() == "viridis"
+        assert series_colour(0, False) != before
+        assert _markers(canvas)[0].fillColor() == series_colour(0, False)
+        dock.set_palette("no-such-palette")  # falls back rather than failing
+        assert series_colour(0, False) == before
+    finally:
+        settings.set_series_palette("default")
+        use_palette("default")
+
+
+def test_pointing_at_a_line_or_row_emphasises_it_and_its_marker(dock, canvas, layers) -> None:
+    from qgis.PyQt.QtCore import QPointF
+
+    from datacube_viewer.gui.profile_panel import MARKER_SIZE, MARKER_SIZE_EMPHASISED
+
+    dock.resize(500, 400)
+    dock.show()
+    assert dock.pick(layers["cube"], "time", _point(2, 1))
+    assert dock.pick(layers["cube"], "time", _point(3, 4))
+    plot = dock.plot()
+    plot.grab()  # a paint, so the plot knows where its lines are
+    first, second = plot.series()
+    rect, xlo, xhi = plot._last_geometry
+    ylo, yhi = plot._last_y
+
+    def at(series, i):
+        x = rect.left() + (series.positions[i] - xlo) / (xhi - xlo) * rect.width()
+        y = rect.bottom() - (series.values[i] - ylo) / (yhi - ylo) * rect.height()
+        return QPointF(x, y)
+
+    assert plot.series_at(at(first, 2)) is first
+    assert plot.series_at(at(second, 2)) is second
+    assert plot.series_at(QPointF(rect.left() + 2, rect.top() - 30)) is None
+
+    plot.hovered.emit(second.key)
+    assert plot.emphasis() == second.key
+    assert sorted(p.marker_size for p in dock._picks) == [MARKER_SIZE, MARKER_SIZE_EMPHASISED]
+    assert len(_markers(canvas)) == 2  # replaced, not added to
+    dock._on_row_entered(dock.series_list().topLevelItem(0), 0)
+    assert plot.emphasis() == first.key
+    dock._emphasise(None)
+    assert plot.emphasis() is None
+    assert {p.marker_size for p in dock._picks} == {MARKER_SIZE}
+    assert len(_markers(canvas)) == 2
+    dock.hide()
+
+
 def test_a_variable_picked_by_name_reads_only_it(dock, layers) -> None:
     assert dock.pick(layers["both"], "time", _point(3, 4), variable="humidity")
     assert [s.label for s in dock.plot().series()] == ["#1 both · humidity"]
@@ -246,14 +313,6 @@ def test_series_along_another_axis_wait_for_the_axis_to_be_chosen(dock, layers) 
     assert dock.series_list().topLevelItem(1).isDisabled()
     # Held where the layer's sliders were: sensor 0 by default.
     assert dock.series_list().topLevelItem(0).text(2) == "sensor=0"
-
-
-def test_the_plot_holds_eight_series(dock, layers) -> None:
-    for col in range(4):
-        assert dock.pick(layers["both"], "time", _point(col, 0))
-    assert dock.series_count() == 8
-    assert not dock.pick(layers["cube"], "time", _point(5, 5))
-    assert dock.messages and "holds 8 series" in dock.messages[-1][0]
 
 
 def test_a_failed_read_is_reported_not_raised(dock, layers) -> None:

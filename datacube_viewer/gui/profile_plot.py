@@ -19,27 +19,143 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
-from qgis.PyQt.QtCore import QPointF, QRectF, QSize, Qt
+from qgis.PyQt.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
 from qgis.PyQt.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 from qgis.PyQt.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from ..core.profile import ScaleKind, format_number, nice_ticks, time_ticks
 from .qtcompat import event_global_pos, event_pos
 
-#: Categorical series colours, in the order they are handed out, as (light, dark).
-#: Checked for colour-vision-deficiency separation between neighbours in both modes.
-SERIES_COLOURS: tuple[tuple[str, str], ...] = (
-    ("#257de0", "#338ced"),  # blue
-    ("#f47230", "#e76624"),  # orange
-    ("#00b894", "#00a888"),  # aqua
-    ("#f2a600", "#d28e05"),  # yellow
-    ("#ee7fac", "#e24d8b"),  # magenta
-    ("#008a17", "#0aac23"),  # green
-    ("#6a4ce2", "#9887ef"),  # violet
-    ("#ec4647", "#eb6263"),  # red
+
+@dataclass(frozen=True)
+class Palette:
+    """Series colours handed out in order, as (light theme, dark theme) pairs."""
+
+    key: str
+    label: str
+    #: ``categorical``: neighbours are told apart. ``sequential``: a ramp, so
+    #: neighbouring lines are alike and the marker shape is what separates them.
+    kind: str
+    colours: tuple[tuple[str, str], ...]
+
+
+def _same(*colours: str) -> tuple[tuple[str, str], ...]:
+    return tuple((c, c) for c in colours)
+
+
+def _ramp(*colours: str) -> tuple[tuple[str, str], ...]:
+    """A ramp from dark to light, as lines on a white and on a dark background.
+
+    Each theme drops the end that would vanish into its background: the palest
+    colour on white, the darkest on a dark theme.
+    """
+    return tuple(zip(colours[:-1], colours[1:], strict=True))
+
+
+_PALETTE_LIST = (
+    # Checked for colour-vision-deficiency separation between neighbours in both modes.
+    Palette(
+        "default",
+        "Default",
+        "categorical",
+        (
+            ("#257de0", "#338ced"),  # blue
+            ("#f47230", "#e76624"),  # orange
+            ("#00b894", "#00a888"),  # aqua
+            ("#f2a600", "#d28e05"),  # yellow
+            ("#ee7fac", "#e24d8b"),  # magenta
+            ("#008a17", "#0aac23"),  # green
+            ("#6a4ce2", "#9887ef"),  # violet
+            ("#ec4647", "#eb6263"),  # red
+        ),
+    ),
+    Palette(
+        "okabe-ito",
+        "Colour-blind safe (Okabe–Ito)",
+        "categorical",
+        (
+            ("#0072b2", "#0072b2"),
+            ("#e69f00", "#e69f00"),
+            ("#009e73", "#009e73"),
+            ("#cc79a7", "#cc79a7"),
+            ("#56b4e9", "#56b4e9"),
+            ("#d55e00", "#d55e00"),
+            ("#f0e442", "#f0e442"),
+            ("#000000", "#f0f0f0"),
+        ),
+    ),
+    Palette(
+        "tableau",
+        "Tableau 10",
+        "categorical",
+        _same(
+            "#4e79a7",
+            "#f28e2b",
+            "#e15759",
+            "#76b7b2",
+            "#59a14f",
+            "#edc948",
+            "#b07aa1",
+            "#ff9da7",
+            "#9c755f",
+            "#bab0ac",
+        ),
+    ),
+    Palette(
+        "viridis",
+        "Viridis",
+        "sequential",
+        _ramp(
+            "#440154",
+            "#482878",
+            "#3e4989",
+            "#31688e",
+            "#26828e",
+            "#1f9e89",
+            "#35b779",
+            "#6ece58",
+            "#b5de2b",
+            "#fde725",
+        ),
+    ),
+    Palette(
+        "plasma",
+        "Plasma",
+        "sequential",
+        _ramp(
+            "#0d0887",
+            "#46039f",
+            "#7201a8",
+            "#9c179e",
+            "#bd3786",
+            "#d8576b",
+            "#ed7953",
+            "#fb9f3a",
+            "#fdca26",
+            "#f0f921",
+        ),
+    ),
 )
-#: Series one plot holds. Beyond eight, lines are no longer told apart by colour.
-MAX_SERIES = len(SERIES_COLOURS)
+PALETTES: dict[str, Palette] = {p.key: p for p in _PALETTE_LIST}
+DEFAULT_PALETTE = "default"
+
+_active = PALETTES[DEFAULT_PALETTE]
+
+
+def use_palette(key: str) -> str:
+    """Colour new and existing series from palette ``key``; returns the key in use.
+
+    An unknown key (a setting from another version) falls back to the default.
+    """
+    global _active
+    _active = PALETTES.get(key, PALETTES[DEFAULT_PALETTE])
+    return _active.key
+
+
+def active_palette() -> Palette:
+    return _active
+
+
 #: Marker shapes, a second cue beside colour.
 MARKERS = ("circle", "square", "triangle", "diamond")
 
@@ -50,6 +166,13 @@ _MARKER_SPACING = 10.0
 _MARKER_SIZE = 8.0
 #: How far (px) from the cursor a series' point may be to appear in the readout.
 _HOVER_REACH = 24.0
+#: How close (px) the cursor must be to a line to single it out.
+_LINE_REACH = 8.0
+#: How much larger the emphasised series' line and markers are drawn, and how much
+#: the others fade.
+_EMPHASIS_WIDTH = 4.0
+_EMPHASIS_MARKER = 3.0
+_FADED_ALPHA = 110
 
 
 def is_dark(widget: QWidget) -> bool:
@@ -57,8 +180,16 @@ def is_dark(widget: QWidget) -> bool:
 
 
 def series_colour(slot: int, dark: bool) -> QColor:
-    light, dark_hex = SERIES_COLOURS[slot % MAX_SERIES]
+    """The colour of ``slot`` in the palette in use, repeating past its end."""
+    light, dark_hex = _active.colours[slot % len(_active.colours)]
     return QColor(dark_hex if dark else light)
+
+
+def series_marker(slot: int) -> str:
+    """The marker shape of ``slot``. Shifts by one each time the colours repeat, so
+    a repeated colour comes with another shape."""
+    lap = slot // len(_active.colours)
+    return MARKERS[(slot + lap) % len(MARKERS)]
 
 
 @dataclass
@@ -75,7 +206,7 @@ class PlotSeries:
 
     @property
     def marker(self) -> str:
-        return MARKERS[self.slot % len(MARKERS)]
+        return series_marker(self.slot)
 
 
 def draw_marker(painter: QPainter, shape: str, centre: QPointF, size: float) -> None:
@@ -107,6 +238,9 @@ def draw_marker(painter: QPainter, shape: str, centre: QPointF, size: float) -> 
 class ProfilePlot(QWidget):
     """Draws :class:`PlotSeries` over one shared x axis."""
 
+    #: The key of the series the cursor is on, or None when it left the lines.
+    hovered = pyqtSignal(object)
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setMouseTracking(True)
@@ -123,6 +257,9 @@ class ProfilePlot(QWidget):
         self._drag: tuple[float, tuple[float, float]] | None = None
         #: Plot area and x range of the last paint, for mapping the mouse.
         self._last_geometry: tuple[QRectF, float, float] | None = None
+        self._last_y: tuple[float, float] | None = None
+        #: Key of the series drawn larger, the rest faded.
+        self._emphasis: int | None = None
 
     # ------------------------------------------------------------------ data
     def set_series(
@@ -324,8 +461,15 @@ class ProfilePlot(QWidget):
         painter.save()
         painter.setClipRect(rect.adjusted(-_MARKER_SIZE, -_MARKER_SIZE, _MARKER_SIZE, 0))
         surface = self.palette().color(self.backgroundRole())
-        for s in self._shown():
+        # The emphasised series last, on top of the others.
+        shown = sorted(self._shown(), key=lambda s: s.key == self._emphasis)
+        for s in shown:
+            lifted = s.key == self._emphasis
+            faded = self._emphasis is not None and not lifted
             colour = series_colour(s.slot, dark)
+            if faded:
+                colour.setAlpha(_FADED_ALPHA)
+            marker_size = _MARKER_SIZE + (_EMPHASIS_MARKER if lifted else 0.0)
             xs = np.array([px(float(v)) for v in s.positions])
             path = QPainterPath()
             pen_down = False
@@ -346,7 +490,7 @@ class ProfilePlot(QWidget):
             painter.setPen(
                 QPen(
                     colour,
-                    2,
+                    _EMPHASIS_WIDTH if lifted else 2,
                     Qt.PenStyle.SolidLine,
                     Qt.PenCapStyle.RoundCap,
                     Qt.PenJoinStyle.RoundJoin,
@@ -361,11 +505,11 @@ class ProfilePlot(QWidget):
             if spacing >= _MARKER_SPACING:
                 for i in np.flatnonzero(visible):
                     draw_marker(
-                        painter, s.marker, QPointF(xs[i], py(float(s.values[i]))), _MARKER_SIZE
+                        painter, s.marker, QPointF(xs[i], py(float(s.values[i]))), marker_size
                     )
             else:
                 for point in singles:  # an isolated value would otherwise not show
-                    draw_marker(painter, s.marker, point, _MARKER_SIZE)
+                    draw_marker(painter, s.marker, point, marker_size)
         painter.restore()
 
         # Hover: a crosshair and each series' point under it.
@@ -381,9 +525,60 @@ class ProfilePlot(QWidget):
                     painter,
                     s.marker,
                     QPointF(px(float(s.positions[index])), py(value)),
-                    _MARKER_SIZE + 3,
+                    _MARKER_SIZE + 3 + (_EMPHASIS_MARKER if s.key == self._emphasis else 0.0),
                 )
         self._last_geometry = (rect, xlo, xhi)
+        self._last_y = (ylo, yhi)
+
+    # ------------------------------------------------------------- emphasis
+    def emphasis(self) -> int | None:
+        return self._emphasis
+
+    def set_emphasis(self, key: int | None) -> None:
+        """Draw series ``key`` larger and fade the rest; None draws all alike."""
+        if key != self._emphasis:
+            self._emphasis = key
+            self.update()
+
+    def series_at(self, pos: QPointF) -> PlotSeries | None:
+        """The shown series whose line or points are nearest ``pos``, if close enough."""
+        geometry, y_range = self._last_geometry, self._last_y
+        if geometry is None or y_range is None:
+            return None
+        rect, xlo, xhi = geometry
+        ylo, yhi = y_range
+        if not rect.adjusted(-_LINE_REACH, -_LINE_REACH, _LINE_REACH, _LINE_REACH).contains(pos):
+            return None
+        best: tuple[float, PlotSeries] | None = None
+        with np.errstate(invalid="ignore", divide="ignore"):
+            for s in self._shown():
+                xs = rect.left() + (s.positions - xlo) / (xhi - xlo) * rect.width()
+                ys = rect.bottom() - (s.values - ylo) / (yhi - ylo) * rect.height()
+                finite = np.isfinite(s.values)
+                nearest = float(
+                    np.where(finite, np.hypot(xs - pos.x(), ys - pos.y()), np.inf).min()
+                )
+                both = finite[:-1] & finite[1:]
+                if both.any():
+                    ax, ay = xs[:-1][both], ys[:-1][both]
+                    dx, dy = xs[1:][both] - ax, ys[1:][both] - ay
+                    length = dx * dx + dy * dy
+                    t = ((pos.x() - ax) * dx + (pos.y() - ay) * dy) / np.where(
+                        length == 0, 1, length
+                    )
+                    t = np.clip(t, 0.0, 1.0)
+                    along = np.hypot(pos.x() - ax - t * dx, pos.y() - ay - t * dy)
+                    nearest = min(nearest, float(along.min()))
+                if best is None or nearest < best[0]:
+                    best = (nearest, s)
+        return best[1] if best is not None and best[0] <= _LINE_REACH else None
+
+    def _hover_series(self, pos: QPointF | None) -> None:
+        series = self.series_at(pos) if pos is not None else None
+        key = series.key if series is not None else None
+        if key != self._emphasis:
+            self.set_emphasis(key)
+            self.hovered.emit(key)
 
     # ----------------------------------------------------------------- hover
     def _hits(self, anchor: float, px) -> list[tuple[PlotSeries, int]]:
@@ -450,6 +645,7 @@ class ProfilePlot(QWidget):
                 self._view = (lo - shift, hi - shift)
                 self.update()
             return
+        self._hover_series(QPointF(pos))
         found = self.hover_at(pos.x())
         self._hover = found[0] if found else None
         if found and found[1]:
@@ -460,6 +656,7 @@ class ProfilePlot(QWidget):
 
     def leaveEvent(self, _event) -> None:
         self._hover = None
+        self._hover_series(None)
         self.update()
 
     def mousePressEvent(self, event) -> None:

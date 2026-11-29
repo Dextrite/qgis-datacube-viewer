@@ -34,7 +34,7 @@ from qgis.core import (
 )
 from qgis.gui import QgsDockWidget, QgsMapToolEmitPoint, QgsVertexMarker
 from qgis.PyQt import sip
-from qgis.PyQt.QtCore import QPointF, Qt, QTimer, pyqtSignal
+from qgis.PyQt.QtCore import QEvent, QPointF, Qt, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPixmap
 from qgis.PyQt.QtWidgets import (
     QAction,
@@ -60,11 +60,23 @@ from ..core.nodes import background_reads
 from ..core.profile import AxisScale, PixelProfile, read_profiles
 from ..core.reader import ReadProgress
 from .axis_panel import axes_for_bands, is_datacube_layer
-from .profile_plot import MAX_SERIES, PlotSeries, ProfilePlot, draw_marker, is_dark, series_colour
+from .profile_plot import (
+    PALETTES,
+    PlotSeries,
+    ProfilePlot,
+    active_palette,
+    draw_marker,
+    is_dark,
+    series_colour,
+    use_palette,
+)
 
 _ICON = Path(__file__).resolve().parent.parent / "icons" / "timeseries.png"
 #: Columns of the series list. The first one cannot be hidden.
 SERIES_COLUMNS = ("Series", "Pixel", "Slice", "Valid")
+#: Size of a pick's marker on the map, and while its line is emphasised.
+MARKER_SIZE = 12
+MARKER_SIZE_EMPHASISED = 20
 PROFILE_TITLE = "Datacube Timeseries"
 PROFILE_OBJECT_NAME = "DatacubeViewerTimeseriesDock"
 #: The canvas context menu entry.
@@ -324,6 +336,8 @@ class _Pick:
     variable: str | None = None
     keys: list[int] = field(default_factory=list)
     marker: QgsVertexMarker | None = None
+    #: Icon size of ``marker``; QgsVertexMarker has no getter for it.
+    marker_size: int = 12
 
 
 @dataclass
@@ -401,6 +415,8 @@ class ProfileDock(QgsDockWidget):
         export_menu.addAction("Save Plot Image…", self.save_image)
         export.setMenu(export_menu)
         bar.addWidget(export)
+        use_palette(settings.series_palette())
+        bar.addWidget(self._build_style_button(body))
         layout.addLayout(bar)
 
         splitter = QSplitter(Qt.Orientation.Vertical, body)
@@ -415,6 +431,11 @@ class ProfileDock(QgsDockWidget):
         self._list.setRootIsDecorated(False)
         self._list.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self._list.itemChanged.connect(self._on_item_changed)
+        # Pointing at a row, like pointing at a line, singles it out.
+        self._list.setMouseTracking(True)
+        self._list.itemEntered.connect(self._on_row_entered)
+        self._list.viewport().installEventFilter(self)
+        self._plot.hovered.connect(self._emphasise)
         splitter.addWidget(self._plot)
         splitter.addWidget(self._list)
         splitter.setStretchFactor(0, 3)
@@ -425,6 +446,38 @@ class ProfileDock(QgsDockWidget):
         # Series outlive their layer: they hold values, not the layer.
         if self._canvas is not None:
             self._canvas.destinationCrsChanged.connect(self._place_markers)
+
+    def _build_style_button(self, body: QWidget) -> QToolButton:
+        """*Style*: the colour palette of the lines and markers, remembered."""
+        button = QToolButton(body)
+        button.setText("Style")
+        button.setToolTip("Colours of the lines and markers")
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(button)
+        self._palette_actions: dict[str, QAction] = {}
+        for kind, heading in (("categorical", "Categorical"), ("sequential", "Sequential")):
+            menu.addSection(heading)
+            for palette in PALETTES.values():
+                if palette.kind != kind:
+                    continue
+                action = menu.addAction(_palette_icon(palette.key), palette.label)
+                action.setCheckable(True)
+                action.setChecked(palette.key == active_palette().key)
+                action.triggered.connect(lambda _=False, key=palette.key: self.set_palette(key))
+                self._palette_actions[palette.key] = action
+        button.setMenu(menu)
+        return button
+
+    def set_palette(self, key: str) -> None:
+        """Recolour every line, swatch and map marker, and remember the choice."""
+        key = use_palette(key)
+        settings.set_series_palette(key)
+        for name, action in self._palette_actions.items():
+            action.setChecked(name == key)
+        for pick in self._picks:
+            self._style_marker(pick)
+        self._rebuild_list()
+        self._plot.update()
 
     def _add_pick_button(self, body: QWidget, bar: QHBoxLayout) -> None:
         """The *Pick* button: the map tool, on until another tool is chosen."""
@@ -529,11 +582,6 @@ class ProfileDock(QgsDockWidget):
             if variable not in bands:
                 return self._say(f"{layer.name()} has no variable {variable}.", True)
             bands = (variable,)
-        free = self._free_slots()
-        if len(free) < len(bands):
-            return self._say(
-                f"The plot holds {MAX_SERIES} series. Remove some to add another.", True
-            )
         local = _layer_point(layer, point, crs)
         if local is None:
             return self._say(f"Cannot place that point in {layer.name()}'s CRS.", True)
@@ -620,10 +668,7 @@ class ProfileDock(QgsDockWidget):
             if task.error:
                 self._say(f"Could not read {pick.layer_name} along {pick.axis}: {task.error}", True)
             return
-        free = self._free_slots()
-        if len(free) < len(task.profiles):
-            self._say(f"The plot holds {MAX_SERIES} series. Remove some to add another.", True)
-            return
+        free = self._free_slots(len(task.profiles))
         # A variable picked by name is labelled so, even when it is the only line.
         multi = len(task.profiles) > 1 or pick.variable is not None
         for profile, slot in zip(task.profiles, free):
@@ -650,25 +695,71 @@ class ProfileDock(QgsDockWidget):
             self.show()
         self.raise_()
 
-    def _free_slots(self) -> list[int]:
+    def _free_slots(self, count: int) -> list[int]:
+        """The ``count`` lowest slots no series holds. There is no upper limit: the
+        colours and marker shapes repeat."""
         used = {s.plot.slot for s in self._series.values()}
-        return [slot for slot in range(MAX_SERIES) if slot not in used]
+        free: list[int] = []
+        slot = 0
+        while len(free) < count:
+            if slot not in used:
+                free.append(slot)
+            slot += 1
+        return free
 
     # -------------------------------------------------------------- markers
-    def _make_marker(self, pick: _Pick) -> None:
+    def _make_marker(self, pick: _Pick, size: int = MARKER_SIZE) -> None:
         if self._canvas is None or not pick.keys:
             return
-        first = self._series[pick.keys[0]].plot
         marker = QgsVertexMarker(self._canvas)
-        marker.setIconType(_VERTEX_ICONS[first.marker])
-        colour = series_colour(first.slot, is_dark(self._canvas))
         marker.setColor(QColor("#ffffff"))
-        marker.setFillColor(colour)
-        marker.setIconSize(12)
+        marker.setIconSize(size)
+        pick.marker_size = size
         marker.setPenWidth(2)
         marker.setToolTip(f"#{pick.number} {pick.layer_name}")
         pick.marker = marker
+        self._style_marker(pick)
         self._place_marker(pick)
+
+    def _on_row_entered(self, item: QTreeWidgetItem, _column: int) -> None:
+        self._emphasise(item.data(0, Qt.ItemDataRole.UserRole))
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self._list.viewport() and event.type() == QEvent.Type.Leave:
+            self._emphasise(None)
+        return super().eventFilter(watched, event)
+
+    def _emphasise(self, key: int | None) -> None:
+        """Draw series ``key`` larger in the plot, and its pixel's marker on the map."""
+        if key is not None and key not in self._series:
+            key = None
+        self._plot.set_emphasis(key)
+        for pick in self._picks:
+            if pick.marker is not None:
+                lifted = key is not None and key in pick.keys
+                self._resize_marker(pick, MARKER_SIZE_EMPHASISED if lifted else MARKER_SIZE)
+
+    def _resize_marker(self, pick: _Pick, size: int) -> None:
+        """Give the pick's marker ``size``, as a new item.
+
+        Resizing in place leaves the pixels of the larger symbol on the canvas:
+        ``setIconSize`` does not tell the scene the item's bounds changed, and Python
+        cannot call ``prepareGeometryChange``. Removing an item does repaint the area
+        it covered, so the marker is replaced instead.
+        """
+        if pick.marker is None or self._canvas is None or pick.marker_size == size:
+            return
+        self._drop_marker(pick)
+        self._make_marker(pick, size)
+
+    def _style_marker(self, pick: _Pick) -> None:
+        """Shape and colour of the pick's marker: those of its first line."""
+        first = next((self._series[k].plot for k in pick.keys if k in self._series), None)
+        if pick.marker is None or first is None or self._canvas is None:
+            return
+        pick.marker.setIconType(_VERTEX_ICONS[first.marker])
+        pick.marker.setFillColor(series_colour(first.slot, is_dark(self._canvas)))
+        pick.marker.update()
 
     def _place_marker(self, pick: _Pick) -> None:
         if pick.marker is None or self._canvas is None:
@@ -896,6 +987,19 @@ def _y_title(profiles: Sequence[PixelProfile]) -> str:
     if unit and unit != "1":
         return f"{name} ({unit})" if name else unit
     return name
+
+
+def _palette_icon(key: str, dark: bool = False) -> QIcon:
+    """A strip of the palette's first colours, for the *Style* menu."""
+    colours = PALETTES[key].colours[:8]
+    width = 9
+    pixmap = QPixmap(width * len(colours), 12)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    for i, (light, dark_hex) in enumerate(colours):
+        painter.fillRect(i * width, 0, width, 12, QColor(dark_hex if dark else light))
+    painter.end()
+    return QIcon(pixmap)
 
 
 def _swatch(series: PlotSeries, dark: bool) -> QIcon:
