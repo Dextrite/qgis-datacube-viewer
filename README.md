@@ -106,6 +106,7 @@ Settings, under **Settings → Options → Datacube Viewer** (see [Usage](docs/u
 - Redraw while dragging a slider
 - Fine dragging with Ctrl
 - Drag-and-drop behavior
+- Layers panel (expanded or collapsed new layers)
 - Colour range of new layers
 - Bilinear next to nodata
 

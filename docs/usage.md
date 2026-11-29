@@ -97,6 +97,11 @@ All plugin settings are under **Settings → Options → Datacube Viewer**.
 - **Drag-and-drop behavior**: what a dropped store does, per kind, for a single file
   and for a batch, and **One dialog for matching files**. See
   [Drag and drop](#drag-and-drop).
+- **Layers panel → New layers**: whether the layers the plugin adds start out
+  expanded, showing the colour bar, or collapsed. *auto* (the default) expands a
+  single layer and collapses several added together; *first* and *last* expand only
+  the top or the bottom one of several; *collapse-all* and *expand-all* do what they
+  say. Layers from a saved project keep the state it recorded.
 - **Colour range of new layers**: method, accuracy and the exact-range budget. See
   [Colour range](colour-range.md#settings).
 - **Bilinear next to nodata**: with bilinear resampling, a pixel next to nodata is

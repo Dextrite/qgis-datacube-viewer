@@ -32,6 +32,7 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from .. import PLUGIN_NAME, settings
+from ..layer_tree import EXPANSION_LABELS, EXPANSION_MODES
 from .axis_panel import (
     opens_automatically,
     redraws_while_dragging,
@@ -188,9 +189,33 @@ class DatacubeOptionsPage(QgsOptionsPageWidget):
         grid.setColumnStretch(2, 1)
         layout.addWidget(drops)
         layout.addWidget(self._build_series_group())
+        layout.addWidget(self._build_layers_group())
         layout.addWidget(self._build_range_group())
         layout.addWidget(self._build_resampling_group())
         layout.addStretch(1)
+
+    def _build_layers_group(self) -> QGroupBox:
+        group = QGroupBox("Layers panel")
+        form = QFormLayout(group)
+        self._expansion = QComboBox()
+        for mode in EXPANSION_MODES:
+            self._expansion.addItem(EXPANSION_LABELS[mode], mode)
+        self._expansion.setCurrentIndex(self._expansion.findData(settings.layer_expansion()))
+        self._expansion.setToolTip(
+            "\n".join(
+                (
+                    "Whether the layers this plugin adds are expanded, which shows the",
+                    "colour bar, or collapsed. Applies to the layers added together by",
+                    "one Add or one drop; layers from a saved project keep their state.",
+                    "",
+                    "auto: expanded if one layer was added, collapsed if several.",
+                    "first / last: only the topmost / bottommost of several is expanded.",
+                    "collapse-all, expand-all: as they say.",
+                )
+            )
+        )
+        form.addRow("New layers", self._expansion)
+        return group
 
     def _build_series_group(self) -> QGroupBox:
         group = QGroupBox("Show Series menu")
@@ -375,6 +400,7 @@ class DatacubeOptionsPage(QgsOptionsPageWidget):
         for kind, combo in self._batch_actions.items():
             set_batch_action(kind, combo.currentData())
         set_shares_matching_dialog(self._share_matching.isChecked())
+        settings.set_layer_expansion(self._expansion.currentData())
         settings.set_plot_series_menu(
             self._series_layers.currentData(), self._series_levels.currentData()
         )

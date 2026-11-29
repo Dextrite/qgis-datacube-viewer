@@ -34,6 +34,21 @@ def reader_config() -> ReaderConfig:
     return ReaderConfig(bilinear_validity=bilinear_validity())
 
 
+# ------------------------------------------------------------ layer tree
+#: How new layers are shown in the Layers panel; see :mod:`datacube_viewer.layer_tree`.
+LAYER_EXPANSION_KEY = f"{_PREFIX}/layer_expansion"
+
+
+def layer_expansion() -> str:
+    from .layer_tree import DEFAULT_EXPANSION, EXPANSION_MODES
+
+    return _choice(LAYER_EXPANSION_KEY, EXPANSION_MODES, DEFAULT_EXPANSION)
+
+
+def set_layer_expansion(mode: str) -> None:
+    QgsSettings().setValue(LAYER_EXPANSION_KEY, mode)
+
+
 # ----------------------------------------------------------------- plot series
 #: Which layers the map's right-click *Show Series* menu offers: "selected" (those
 #: selected in the Layers panel), "visible" (those drawn on the map) or "all"

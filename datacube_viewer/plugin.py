@@ -34,6 +34,7 @@ from qgis.PyQt.QtWidgets import QAction, QApplication, QPushButton
 from . import PLUGIN_NAME
 from .core import REMOTE_PACKAGES, SUPPRESS_KEY, DatacubeError
 from .core.environment import python_too_old
+from .layer_tree import apply_expansion
 from .layeruri import ERROR_PROPERTY, INDEX_PROPERTY, PROVIDER_KEY, LayerUri
 
 if TYPE_CHECKING:
@@ -712,6 +713,7 @@ class DatacubeViewerPlugin:
         else:
             project.addMapLayer(layer, False)
             parent.insertLayer(parent.children().index(near_node), layer)
+        apply_expansion([layer])
         self.iface.setActiveLayer(layer)
         return layer
 
@@ -915,6 +917,7 @@ class DatacubeViewerPlugin:
         if not grouped:
             for layer in layers:
                 project.addMapLayer(layer)
+            apply_expansion(layers)
             return
 
         # addMapLayer(layer, False) keeps QGIS from putting the layer at the tree
@@ -925,6 +928,7 @@ class DatacubeViewerPlugin:
         for layer in layers:
             project.addMapLayer(layer, False)
             group.addLayer(layer)
+        apply_expansion(layers)
 
     @staticmethod
     def _group_name(uri: LayerUri) -> str:
