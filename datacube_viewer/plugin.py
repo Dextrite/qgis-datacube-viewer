@@ -345,6 +345,8 @@ class DatacubeViewerPlugin:
             return
         point = event.mapPoint()
         canvas = self.iface.mapCanvas()
+        # On a marker of the panel: remove its series. Listed ahead of the rest.
+        self._profile_dock.add_remove_action(menu, point, _icon("timeseries.png"))
         candidates = candidate_layers(canvas, settings.plot_series_layers(), self.iface)
         layers = layers_at(canvas, point, self.iface.activeLayer(), candidates)
         populate_menu(

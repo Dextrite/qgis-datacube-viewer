@@ -17,7 +17,8 @@ import contextlib
 import csv
 import io
 import itertools
-from collections.abc import Callable, Sequence
+import math
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -77,6 +78,8 @@ SERIES_COLUMNS = ("Series", "Pixel", "Slice", "Valid")
 #: Size of a pick's marker on the map, and while its line is emphasised.
 MARKER_SIZE = 12
 MARKER_SIZE_EMPHASISED = 20
+#: How far (px) beyond a marker's edge the cursor still counts as on it.
+MARKER_REACH = 4
 PROFILE_TITLE = "Datacube Timeseries"
 PROFILE_OBJECT_NAME = "DatacubeViewerTimeseriesDock"
 #: The canvas context menu entry.
@@ -446,6 +449,7 @@ class ProfileDock(QgsDockWidget):
         # Series outlive their layer: they hold values, not the layer.
         if self._canvas is not None:
             self._canvas.destinationCrsChanged.connect(self._place_markers)
+            self._canvas.xyCoordinates.connect(self._on_canvas_move)
 
     def _build_style_button(self, body: QWidget) -> QToolButton:
         """*Style*: the colour palette of the lines and markers, remembered."""
@@ -721,6 +725,34 @@ class ProfileDock(QgsDockWidget):
         self._style_marker(pick)
         self._place_marker(pick)
 
+    def pick_under(self, point: QgsPointXY) -> _Pick | None:
+        """The pick whose marker is under ``point`` (canvas CRS), nearest first.
+
+        The reach is the marker's own size plus a margin, so one already enlarged
+        is not let go of the moment the cursor drifts to its edge.
+        """
+        if self._canvas is None:
+            return None
+        pixel = self._canvas.getCoordinateTransform().transform(point)
+        best: tuple[float, _Pick] | None = None
+        for pick in self._picks:
+            marker = pick.marker
+            if marker is None or not marker.isVisible():
+                continue
+            distance = math.hypot(marker.pos().x() - pixel.x(), marker.pos().y() - pixel.y())
+            if distance <= pick.marker_size / 2 + MARKER_REACH and (
+                best is None or distance < best[0]
+            ):
+                best = (distance, pick)
+        return best[1] if best is not None else None
+
+    def _on_canvas_move(self, point: QgsPointXY) -> None:
+        """The cursor over the map: on a marker, its lines are singled out."""
+        if not self._picks:
+            return
+        pick = self.pick_under(point)
+        self._emphasise(pick.keys if pick is not None else None)
+
     def _on_row_entered(self, item: QTreeWidgetItem, _column: int) -> None:
         self._emphasise(item.data(0, Qt.ItemDataRole.UserRole))
 
@@ -729,14 +761,17 @@ class ProfileDock(QgsDockWidget):
             self._emphasise(None)
         return super().eventFilter(watched, event)
 
-    def _emphasise(self, key: int | None) -> None:
-        """Draw series ``key`` larger in the plot, and its pixel's marker on the map."""
-        if key is not None and key not in self._series:
-            key = None
-        self._plot.set_emphasis(key)
+    def _emphasise(self, keys: int | Iterable[int] | None) -> None:
+        """Draw these series larger in the plot, and their pixels' markers on the map."""
+        if keys is None:
+            keys = ()
+        elif isinstance(keys, int):
+            keys = (keys,)
+        wanted = {k for k in keys if k in self._series}
+        self._plot.set_emphasis(wanted)
         for pick in self._picks:
             if pick.marker is not None:
-                lifted = key is not None and key in pick.keys
+                lifted = any(k in wanted for k in pick.keys)
                 self._resize_marker(pick, MARKER_SIZE_EMPHASISED if lifted else MARKER_SIZE)
 
     def _resize_marker(self, pick: _Pick, size: int) -> None:
@@ -801,6 +836,22 @@ class ProfileDock(QgsDockWidget):
         self._sync_axes()
         self._rebuild_list()
         self._refresh_plot()
+        # What was singled out may be gone; the rest stays so.
+        self._emphasise(self._plot.emphasis())
+
+    def add_remove_action(self, menu: QMenu, point: QgsPointXY, icon: QIcon | None = None):
+        """Add *Remove Series* to ``menu`` if ``point`` (canvas CRS) is on a marker.
+
+        Returns the action, or None. It removes every line of that pick and its marker.
+        """
+        pick = self.pick_under(point)
+        if pick is None:
+            return None
+        text = f"{PLUGIN_NAME}: Remove Series #{pick.number} ({pick.layer_name})"
+        action = menu.addAction(icon, text) if icon is not None else menu.addAction(text)
+        keys = list(pick.keys)
+        action.triggered.connect(lambda _=False: self.remove(keys))
+        return action
 
     def remove_selected(self) -> None:
         self.remove([item.data(0, Qt.ItemDataRole.UserRole) for item in self._list.selectedItems()])
@@ -822,6 +873,8 @@ class ProfileDock(QgsDockWidget):
         if self._canvas is not None:
             with contextlib.suppress(TypeError):
                 self._canvas.destinationCrsChanged.disconnect(self._place_markers)
+            with contextlib.suppress(TypeError):
+                self._canvas.xyCoordinates.disconnect(self._on_canvas_move)
 
     # -------------------------------------------------------------- showing
     def _axes_in_use(self) -> list[str]:

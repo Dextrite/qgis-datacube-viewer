@@ -238,16 +238,57 @@ def test_pointing_at_a_line_or_row_emphasises_it_and_its_marker(dock, canvas, la
     assert plot.series_at(QPointF(rect.left() + 2, rect.top() - 30)) is None
 
     plot.hovered.emit(second.key)
-    assert plot.emphasis() == second.key
+    assert plot.emphasis() == {second.key}
     assert sorted(p.marker_size for p in dock._picks) == [MARKER_SIZE, MARKER_SIZE_EMPHASISED]
     assert len(_markers(canvas)) == 2  # replaced, not added to
     dock._on_row_entered(dock.series_list().topLevelItem(0), 0)
-    assert plot.emphasis() == first.key
+    assert plot.emphasis() == {first.key}
     dock._emphasise(None)
-    assert plot.emphasis() is None
+    assert plot.emphasis() == frozenset()
     assert {p.marker_size for p in dock._picks} == {MARKER_SIZE}
     assert len(_markers(canvas)) == 2
     dock.hide()
+
+
+def test_pointing_at_a_marker_on_the_map_emphasises_its_lines(dock, canvas, layers) -> None:
+    from datacube_viewer.gui.profile_panel import MARKER_SIZE, MARKER_SIZE_EMPHASISED
+
+    assert dock.pick(layers["both"], "time", _point(2, 1))  # two lines, one marker
+    assert dock.pick(layers["cube"], "time", _point(4, 4))
+    both, cube = dock._picks
+    plot = dock.plot()
+
+    canvas.xyCoordinates.emit(_point(2, 1))
+    assert plot.emphasis() == set(both.keys) and len(both.keys) == 2
+    assert (both.marker_size, cube.marker_size) == (MARKER_SIZE_EMPHASISED, MARKER_SIZE)
+    assert dock.pick_under(_point(4, 4)) is cube
+    assert dock.pick_under(_point(0, 0)) is None
+
+    canvas.xyCoordinates.emit(_point(4, 4))
+    assert plot.emphasis() == set(cube.keys)
+    assert (both.marker_size, cube.marker_size) == (MARKER_SIZE, MARKER_SIZE_EMPHASISED)
+
+    canvas.xyCoordinates.emit(_point(0, 0))
+    assert plot.emphasis() == frozenset()
+    assert {p.marker_size for p in dock._picks} == {MARKER_SIZE}
+
+
+def test_right_clicking_a_marker_offers_to_remove_its_series(dock, canvas, layers) -> None:
+    from qgis.PyQt.QtWidgets import QMenu
+
+    assert dock.pick(layers["both"], "time", _point(2, 1))  # two lines
+    assert dock.pick(layers["cube"], "time", _point(4, 4))
+    both, cube = dock._picks
+
+    menu = QMenu()
+    assert dock.add_remove_action(menu, _point(0, 0)) is None and menu.isEmpty()
+    action = dock.add_remove_action(menu, _point(2, 1))
+    assert action is not None and "#1" in action.text() and "both" in action.text()
+    dock._emphasise(both.keys)
+    action.trigger()
+    assert dock._picks == [cube] and dock.series_count() == 1
+    assert len(_markers(canvas)) == 1
+    assert dock.plot().emphasis() == frozenset()
 
 
 def test_a_variable_picked_by_name_reads_only_it(dock, layers) -> None:

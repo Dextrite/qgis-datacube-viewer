@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import html
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -258,8 +258,8 @@ class ProfilePlot(QWidget):
         #: Plot area and x range of the last paint, for mapping the mouse.
         self._last_geometry: tuple[QRectF, float, float] | None = None
         self._last_y: tuple[float, float] | None = None
-        #: Key of the series drawn larger, the rest faded.
-        self._emphasis: int | None = None
+        #: Keys of the series drawn larger, the rest faded.
+        self._emphasis: frozenset[int] = frozenset()
 
     # ------------------------------------------------------------------ data
     def set_series(
@@ -462,10 +462,10 @@ class ProfilePlot(QWidget):
         painter.setClipRect(rect.adjusted(-_MARKER_SIZE, -_MARKER_SIZE, _MARKER_SIZE, 0))
         surface = self.palette().color(self.backgroundRole())
         # The emphasised series last, on top of the others.
-        shown = sorted(self._shown(), key=lambda s: s.key == self._emphasis)
+        shown = sorted(self._shown(), key=lambda s: s.key in self._emphasis)
         for s in shown:
-            lifted = s.key == self._emphasis
-            faded = self._emphasis is not None and not lifted
+            lifted = s.key in self._emphasis
+            faded = bool(self._emphasis) and not lifted
             colour = series_colour(s.slot, dark)
             if faded:
                 colour.setAlpha(_FADED_ALPHA)
@@ -525,19 +525,26 @@ class ProfilePlot(QWidget):
                     painter,
                     s.marker,
                     QPointF(px(float(s.positions[index])), py(value)),
-                    _MARKER_SIZE + 3 + (_EMPHASIS_MARKER if s.key == self._emphasis else 0.0),
+                    _MARKER_SIZE + 3 + (_EMPHASIS_MARKER if s.key in self._emphasis else 0.0),
                 )
         self._last_geometry = (rect, xlo, xhi)
         self._last_y = (ylo, yhi)
 
     # ------------------------------------------------------------- emphasis
-    def emphasis(self) -> int | None:
+    def emphasis(self) -> frozenset[int]:
         return self._emphasis
 
-    def set_emphasis(self, key: int | None) -> None:
-        """Draw series ``key`` larger and fade the rest; None draws all alike."""
-        if key != self._emphasis:
-            self._emphasis = key
+    def set_emphasis(self, keys: int | Iterable[int] | None) -> None:
+        """Draw the series with these keys larger and fade the rest; None or no keys
+        draws all alike."""
+        if keys is None:
+            wanted: frozenset[int] = frozenset()
+        elif isinstance(keys, int):
+            wanted = frozenset((keys,))
+        else:
+            wanted = frozenset(keys)
+        if wanted != self._emphasis:
+            self._emphasis = wanted
             self.update()
 
     def series_at(self, pos: QPointF) -> PlotSeries | None:
@@ -576,7 +583,7 @@ class ProfilePlot(QWidget):
     def _hover_series(self, pos: QPointF | None) -> None:
         series = self.series_at(pos) if pos is not None else None
         key = series.key if series is not None else None
-        if key != self._emphasis:
+        if (frozenset() if key is None else frozenset((key,))) != self._emphasis:
             self.set_emphasis(key)
             self.hovered.emit(key)
 
