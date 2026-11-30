@@ -24,7 +24,8 @@ def _layer(tmp_path, **kwargs):
     from datacube_viewer.layeruri import ERROR_PROPERTY, LayerUri
     from datacube_viewer.provider import create_layer
 
-    path = write_small_netcdf(tmp_path / "cube.nc", steps=5)
+    # A file of its own per layer: HDF5 refuses to rewrite one an open layer holds.
+    path = write_small_netcdf(tmp_path / f"cube{len(list(tmp_path.glob('*.nc')))}.nc", steps=5)
     layer = create_layer(
         LayerUri(store_uri=path, bands=("temperature",), kind="netcdf", **kwargs), "cube"
     )
