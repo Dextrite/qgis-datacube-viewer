@@ -679,12 +679,23 @@ def test_hovering_reads_out_every_series_at_that_step(dock, layers) -> None:
 
 
 # ------------------------------------------------------------ follow and fan-out
+@pytest.fixture
+def in_project(layers):
+    """cube4d in the project: following looks a pick's layer up there by id."""
+    from qgis.core import QgsProject
+
+    project = QgsProject.instance()
+    project.addMapLayer(layers["cube4d"], False)
+    yield
+    project.removeMapLayer(layers["cube4d"].id())
+
+
 def _sensor(layer, value: int) -> None:
     # False just means the layer was already on that sensor.
     layer.dataProvider().setIndices({"sensor": value})
 
 
-def test_a_series_follows_the_layers_slider_by_default(dock, layers) -> None:
+def test_a_series_follows_the_layers_slider_by_default(dock, layers, in_project) -> None:
     from datacube_viewer.gui.profile_panel import FOLLOW_MARK
 
     layer = layers["cube4d"]
@@ -724,7 +735,7 @@ def test_the_setting_decides_what_a_new_series_does(dock, layers) -> None:
         settings.set_series_slice("follow")
 
 
-def test_a_series_is_pinned_and_set_to_follow_again_from_the_list(dock, layers) -> None:
+def test_a_series_is_pinned_and_set_to_follow_again_from_the_list(dock, layers, in_project) -> None:
     layer = layers["cube4d"]
     _sensor(layer, 0)
     dock.pick(layer, "time", _point(5, 3))
@@ -744,7 +755,7 @@ def test_a_layer_without_other_axes_has_nothing_to_follow(dock, layers) -> None:
     assert not dock.plot().series()[0].live
 
 
-def test_applying_to_an_axis_makes_a_pinned_series_for_each_value(dock, layers) -> None:
+def test_applying_to_an_axis_makes_a_pinned_series_for_each_value(dock, layers, in_project) -> None:
     layer = layers["cube4d"]
     _sensor(layer, 0)
     dock.pick(layer, "time", _point(5, 3))
@@ -766,7 +777,7 @@ def test_applying_to_an_axis_makes_a_pinned_series_for_each_value(dock, layers) 
     np.testing.assert_array_equal(values[2], 2000 + 100 * np.arange(4) + 35)
 
 
-def test_follow_and_clone_names_are_saved_in_the_project(dock, layers) -> None:
+def test_follow_and_clone_names_are_saved_in_the_project(dock, layers, in_project) -> None:
     layer = layers["cube4d"]
     _sensor(layer, 0)
     dock.pick(layer, "time", _point(5, 3))
