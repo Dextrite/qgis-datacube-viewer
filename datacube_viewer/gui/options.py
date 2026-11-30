@@ -274,6 +274,23 @@ class DatacubeOptionsPage(QgsOptionsPageWidget):
             )
         )
         form.addRow("Arrangement", self._series_levels)
+
+        self._series_slice = QComboBox()
+        self._series_slice.addItem("Follow the slider", "follow")
+        self._series_slice.addItem("Stay at the slice it was picked at", "pin")
+        self._series_slice.setCurrentIndex(self._series_slice.findData(settings.series_slice()))
+        self._series_slice.setToolTip(
+            "\n".join(
+                (
+                    "What a new series does with the axes it does not plot (sensor, depth...).",
+                    "",
+                    "Follow: it shows the slice the layer's sliders are on, and is read again",
+                    "when they move. Drawn dashed. Right-click it in the list to pin it.",
+                    "Stay: it keeps the slice it was picked at.",
+                )
+            )
+        )
+        form.addRow("New series", self._series_slice)
         return group
 
     def _build_range_group(self) -> QGroupBox:
@@ -401,6 +418,7 @@ class DatacubeOptionsPage(QgsOptionsPageWidget):
             set_batch_action(kind, combo.currentData())
         set_shares_matching_dialog(self._share_matching.isChecked())
         settings.set_layer_expansion(self._expansion.currentData())
+        settings.set_series_slice(self._series_slice.currentData())
         settings.set_plot_series_menu(
             self._series_layers.currentData(), self._series_levels.currentData()
         )

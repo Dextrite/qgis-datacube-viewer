@@ -203,6 +203,8 @@ class PlotSeries:
     values: np.ndarray = field(repr=False)
     step_labels: tuple[str, ...] = ()
     visible: bool = True
+    #: Follows the layer's slider: drawn dashed.
+    live: bool = False
 
     @property
     def marker(self) -> str:
@@ -491,7 +493,7 @@ class ProfilePlot(QWidget):
                 QPen(
                     colour,
                     _EMPHASIS_WIDTH if lifted else 2,
-                    Qt.PenStyle.SolidLine,
+                    Qt.PenStyle.DashLine if s.live else Qt.PenStyle.SolidLine,
                     Qt.PenCapStyle.RoundCap,
                     Qt.PenJoinStyle.RoundJoin,
                 )

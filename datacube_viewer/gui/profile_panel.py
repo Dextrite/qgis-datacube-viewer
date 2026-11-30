@@ -42,9 +42,13 @@ from qgis.PyQt.QtGui import QColor, QGuiApplication, QIcon, QKeySequence, QPaint
 from qgis.PyQt.QtWidgets import (
     QAction,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMenu,
     QProgressBar,
     QPushButton,
@@ -100,6 +104,10 @@ EMPTY_TEXT = (
 #: A pick still reading after this long gets a message with its progress.
 SLOW_READ_MS = 5000
 SLOW_POLL_MS = 200
+#: A series that follows the sliders is read again this long after the last move.
+FOLLOW_DELAY_MS = 150
+#: Marks the slice of a series that follows the sliders.
+FOLLOW_MARK = " \u21bb"
 SLOW_READ_TEXT = (
     "Slow timeseries extraction (current chunk size {}). "
     "Consider re-chunking your data for faster access"
@@ -351,6 +359,13 @@ class _Pick:
     #: Set when the pick is read back from a project: what each of its
     #: variables was named, where it sat in the palette and whether it was shown.
     saved: dict[str, dict] | None = None
+    #: Follows the layer's slider on the axes it holds, rather than staying at
+    #: ``indices``. None until the first read says which axes it holds.
+    follow: bool | None = None
+    #: The axes the pick holds, known once it is read.
+    held: tuple[str, ...] = ()
+    #: Said after the name of its series, e.g. ``sensor=AMSR2`` on a clone.
+    suffix: str = ""
 
 
 @dataclass
@@ -393,6 +408,14 @@ class ProfileDock(QgsDockWidget):
         self._slow_notices: dict[int, QWidget] = {}
         self._series: dict[int, _Series] = {}
         self._picks: list[_Pick] = []
+        #: Re-reads of following picks under way: number -> (task, indices).
+        self._updates: dict[int, tuple[ProfileTask, dict[str, int]]] = {}
+        #: Layers whose slice moved since the last re-read.
+        self._follow_layers: set[str] = set()
+        self._follow_timer = QTimer(self)
+        self._follow_timer.setSingleShot(True)
+        self._follow_timer.setInterval(FOLLOW_DELAY_MS)
+        self._follow_timer.timeout.connect(self._apply_follow)
         self._keys = itertools.count(1)
         self._last_number = 0
         #: Picks read back from a project that are still being read, and the axis
@@ -607,13 +630,19 @@ class ProfileDock(QgsDockWidget):
         crs=None,
         variable: str | None = None,
         restore: dict | None = None,
+        indices: dict[str, int] | None = None,
+        follow: bool | None = None,
+        suffix: str = "",
     ) -> bool:
         """Add the pixel of ``layer`` under ``point`` along ``axis``.
 
         ``point`` is in ``crs``, the canvas CRS by default. ``variable`` limits the
         read to one variable of the layer; by default every one is read. ``restore``
-        is a pick saved in a project: its number, slice and series. Returns
-        False (and says why) when nothing was started.
+        is a pick saved in a project: its number, slice and series. ``indices``
+        is the slice to hold, by default the layer's; ``follow`` whether the
+        series follows the layer's slider, by default as the setting says;
+        ``suffix`` is added to its name. Returns False (and says why) when
+        nothing was started.
         """
         if not is_datacube_layer(layer):
             return self._say("Pick a Datacube Viewer layer.", True)
@@ -636,7 +665,18 @@ class ProfileDock(QgsDockWidget):
         if local is None:
             return self._say(f"Cannot place that point in {layer.name()}'s CRS.", True)
         view = layer.dataProvider().context.view()
-        indices = dict(restore["indices"]) if restore else dict(view.indices)
+        if indices is not None:
+            indices = dict(indices)
+        elif restore:
+            indices = dict(restore["indices"])
+        else:
+            indices = dict(view.indices)
+        if restore:
+            follow = bool(restore.get("follow", False))
+            suffix = str(restore.get("suffix") or "")
+        if follow:
+            # Opening a project: the layer's sliders were restored, not this pick's.
+            indices.update(view.indices)
         x, y = local.x(), local.y()
         number = int(restore["number"]) if restore else self._last_number + 1
         self._last_number = max(self._last_number, number)
@@ -645,6 +685,8 @@ class ProfileDock(QgsDockWidget):
         )
         pick.indices = indices
         pick.saved = restore["series"] if restore else None
+        pick.follow = follow
+        pick.suffix = suffix
 
         def work(progress: ReadProgress) -> tuple[PixelProfile, ...]:
             return read_profiles(view.reader, bands, axis, x, y, indices, progress)
@@ -718,6 +760,8 @@ class ProfileDock(QgsDockWidget):
                     "variable": pick.variable,
                     "point": [float(pick.point.x()), float(pick.point.y())],
                     "indices": {str(k): int(v) for k, v in pick.indices.items()},
+                    "follow": bool(pick.follow),
+                    "suffix": pick.suffix,
                     "series": series,
                 }
             )
@@ -752,6 +796,8 @@ class ProfileDock(QgsDockWidget):
                     restore={
                         "number": int(saved["number"]),
                         "indices": {str(k): int(v) for k, v in saved["indices"].items()},
+                        "follow": bool(saved.get("follow", False)),
+                        "suffix": str(saved.get("suffix") or ""),
                         "series": {str(s["variable"]): dict(s) for s in saved["series"]},
                     },
                 ):
@@ -873,14 +919,20 @@ class ProfileDock(QgsDockWidget):
                 self._say(f"Could not read {pick.layer_name} along {pick.axis}: {task.error}", True)
             self._restore_done(pick)
             return
+        pick.held = tuple(sorted({name for p in task.profiles for name in p.fixed}))
+        if pick.follow is None:
+            pick.follow = settings.series_slice() == "follow"
+        pick.follow = bool(pick.follow and pick.held)
         slots = self._assign_slots(task.profiles, pick.saved)
         # A variable picked by name is labelled so, even when it is the only line.
         multi = len(task.profiles) > 1 or pick.variable is not None
         for profile, slot in zip(task.profiles, slots):
             state = (pick.saved or {}).get(profile.variable, {})
             key = next(self._keys)
-            label = f"#{pick.number} {pick.layer_name}" + (
-                f" · {profile.variable}" if multi else ""
+            label = (
+                f"#{pick.number} {pick.layer_name}"
+                + (f" · {profile.variable}" if multi else "")
+                + (f" · {pick.suffix}" if pick.suffix else "")
             )
             plot = PlotSeries(
                 key=key,
@@ -890,6 +942,7 @@ class ProfileDock(QgsDockWidget):
                 positions=np.asarray(profile.scale.positions, dtype=float),
                 values=profile.values,
                 step_labels=profile.scale.labels,
+                live=bool(pick.follow),
             )
             self._series[key] = _Series(key, pick, profile, plot, multi, label)
             pick.keys.append(key)
@@ -908,6 +961,9 @@ class ProfileDock(QgsDockWidget):
                 self.show()
             self.raise_()
         self._restore_done(pick)
+        # The sliders may have moved while it was being read.
+        if pick.follow:
+            self.on_slice_changed(QgsProject.instance().mapLayer(pick.layer_id))
 
     def _assign_slots(self, profiles, saved: dict[str, dict] | None) -> list[int]:
         """A palette slot for each profile: the one it was saved with if that is free,
@@ -984,8 +1040,183 @@ class ProfileDock(QgsDockWidget):
         if not self._list.selectedItems():
             return
         menu = QMenu(self._list)
+        keys = [i.data(0, Qt.ItemDataRole.UserRole) for i in self._list.selectedItems()]
+        picks = self._picks_of(keys)
+        holding = [p for p in picks if p.held]
+        if holding:
+            follow = menu.addAction("Follow the slider")
+            follow.setCheckable(True)
+            follow.setChecked(all(p.follow for p in holding))
+            follow.setToolTip("Show the slice the layer's sliders are on. Untick to pin it.")
+            follow.triggered.connect(lambda checked: self.set_follow(keys, checked))
+            for name in self._fan_axes(picks):
+                menu.addAction(f"Apply to {name}…").triggered.connect(
+                    lambda _=False, n=name: self.choose_fan_out(keys, n)
+                )
+            menu.addSeparator()
         menu.addAction(self._remove_action)
         menu.exec(self._list.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------------------- slices
+    def _picks_of(self, keys: Iterable[int]) -> list[_Pick]:
+        """The picks the series ``keys`` belong to, each once."""
+        found: list[_Pick] = []
+        for key in keys:
+            series = self._series.get(key)
+            if series is not None and series.pick not in found:
+                found.append(series.pick)
+        return found
+
+    def on_slice_changed(self, layer) -> None:
+        """A layer's sliders moved: the series that follow them are read again soon."""
+        if layer is None or self._torn_down:
+            return
+        if any(p.follow and p.layer_id == layer.id() for p in self._picks):
+            self._follow_layers.add(layer.id())
+            self._follow_timer.start()
+
+    def _apply_follow(self) -> None:
+        layers, self._follow_layers = self._follow_layers, set()
+        for pick in list(self._picks):
+            if pick.follow and pick.layer_id in layers:
+                self._refresh_pick(pick)
+
+    def _refresh_pick(self, pick: _Pick) -> None:
+        """Read ``pick`` again at the slice its layer is on, if that is a new one."""
+        layer = QgsProject.instance().mapLayer(pick.layer_id)
+        if layer is None or not is_datacube_layer(layer):
+            return
+        view = layer.dataProvider().context.view()
+        held = {**pick.indices, **{k: v for k, v in view.indices.items() if k in pick.held}}
+        pending = self._updates.get(pick.number)
+        if pending is not None:
+            if pending[1] == held:
+                return
+            pending[0].cancel()
+            del self._updates[pick.number]
+        if held == pick.indices:
+            return
+        bands = (pick.variable,) if pick.variable else tuple(view.bands)
+        reader, axis = view.reader, pick.axis
+        x, y = pick.point.x(), pick.point.y()
+
+        def work(progress: ReadProgress) -> tuple[PixelProfile, ...]:
+            return read_profiles(reader, bands, axis, x, y, held, progress)
+
+        task = ProfileTask(
+            f"{PLUGIN_NAME}: {pick.layer_name} along {axis}",
+            work,
+            lambda t, ok: self._on_update(t, ok, pick, held),
+        )
+        self._updates[pick.number] = (task, held)
+        if self._run_inline:
+            task.finished(task.run())
+        else:
+            _RUNNING.add(task)
+            self._manager.addTask(task)
+
+    def _on_update(self, task: ProfileTask, ok: bool, pick: _Pick, held: dict[str, int]) -> None:
+        if self._torn_down:
+            return
+        current = self._updates.get(pick.number)
+        if current is None or current[0] is not task:
+            return  # replaced by a newer read, or the pick is gone
+        del self._updates[pick.number]
+        if not ok or task.isCanceled():
+            if task.error:
+                self._say(f"Could not read {pick.layer_name} along {pick.axis}: {task.error}", True)
+            return
+        by_variable = {p.variable: p for p in task.profiles}
+        for key in pick.keys:
+            series = self._series.get(key)
+            profile = by_variable.get(series.profile.variable) if series else None
+            if profile is not None:
+                series.profile = profile
+                series.plot.values = profile.values
+        pick.indices = dict(held)
+        # The rows in place, so a selection survives a slider being dragged.
+        self._list.blockSignals(True)
+        for i in range(self._list.topLevelItemCount()):
+            item = self._list.topLevelItem(i)
+            series = self._series.get(item.data(0, Qt.ItemDataRole.UserRole))
+            if series is not None and series.pick is pick:
+                for column, text in enumerate(self._row_texts(series), start=1):
+                    item.setText(column, text)
+        self._list.blockSignals(False)
+        self._refresh_plot(keep_view=True)
+
+    def set_follow(self, keys: Sequence[int], follow: bool) -> None:
+        """Make the picks of series ``keys`` follow the layer's sliders, or pin them."""
+        layers = set()
+        for pick in self._picks_of(keys):
+            if not pick.held or bool(pick.follow) == follow:
+                continue
+            pick.follow = follow
+            for key in pick.keys:
+                self._series[key].plot.live = follow
+            layers.add(pick.layer_id)
+        self._rebuild_list()
+        self._refresh_plot(keep_view=True)
+        self._changed()
+        if follow:
+            self._follow_layers |= layers
+            self._apply_follow()
+
+    # -------------------------------------------------------------- fan-out
+    def _axis_info(self, pick: _Pick, name: str):
+        layer = QgsProject.instance().mapLayer(pick.layer_id)
+        if layer is None or not is_datacube_layer(layer):
+            return None, None
+        context = layer.dataProvider().context
+        axis = context.dataset.axis(name)
+        return (axis, context.view().steps(axis)) if axis is not None else (None, None)
+
+    def _fan_axes(self, picks: Sequence[_Pick]) -> list[str]:
+        """The axes a selection can be applied to: held by every pick, of one layer,
+        with more than one value to go to."""
+        if not picks or len({p.layer_id for p in picks}) != 1:
+            return []
+        names = [n for n in picks[0].held if all(n in p.held for p in picks)]
+        return [n for n in names if len(self._axis_info(picks[0], n)[1] or ()) > 1]
+
+    def choose_fan_out(self, keys: Sequence[int], name: str) -> None:
+        """Ask which values of axis ``name`` to make series for, then make them."""
+        picks = self._picks_of(keys)
+        if not picks:
+            return
+        axis, steps = self._axis_info(picks[0], name)
+        if axis is None:
+            return
+        # A pinned series is already at its value; a copy there would be a twin.
+        at = {p.indices.get(name) for p in picks if not p.follow}
+        chosen = _choose_values(
+            self, f"Apply to {name}", [(i, axis.label_at(i), i not in at) for i in steps]
+        )
+        if chosen:
+            self.fan_out(keys, name, chosen)
+
+    def fan_out(self, keys: Sequence[int], name: str, steps: Sequence[int]) -> int:
+        """For each pick of series ``keys``, a series pinned at each of ``steps`` of
+        axis ``name``, in styles of their own. Returns how many reads were started."""
+        started = 0
+        for pick in self._picks_of(keys):
+            layer = QgsProject.instance().mapLayer(pick.layer_id)
+            axis, _steps = self._axis_info(pick, name)
+            if layer is None or axis is None:
+                continue
+            for step in steps:
+                if 0 <= step < axis.size and self.pick(
+                    layer,
+                    pick.axis,
+                    pick.point,
+                    crs=layer.crs(),
+                    variable=pick.variable,
+                    indices={**pick.indices, name: int(step)},
+                    follow=False,
+                    suffix=f"{name}={axis.label_at(step)}",
+                ):
+                    started += 1
+        return started
 
     def _on_row_entered(self, item: QTreeWidgetItem, _column: int) -> None:
         self._emphasise(item.data(0, Qt.ItemDataRole.UserRole))
@@ -1071,6 +1302,9 @@ class ProfileDock(QgsDockWidget):
             if not pick.keys:
                 self._drop_marker(pick)
                 self._picks.remove(pick)
+                update = self._updates.pop(pick.number, None)
+                if update is not None:
+                    update[0].cancel()
         self._sync_axes()
         self._rebuild_list()
         self._refresh_plot()
@@ -1103,6 +1337,10 @@ class ProfileDock(QgsDockWidget):
             task.cancel()
         self._tasks.clear()
         self._task_layers.clear()
+        self._follow_timer.stop()
+        for task, _indices in list(self._updates.values()):
+            task.cancel()
+        self._updates.clear()
         with contextlib.suppress(TypeError, RuntimeError):
             QgsProject.instance().layerWillBeRemoved.disconnect(self._on_layer_removed)
             QgsProject.instance().writeProject.disconnect(self._on_project_write)
@@ -1147,14 +1385,7 @@ class ProfileDock(QgsDockWidget):
         dark = is_dark(self._list)
         for series in self._series.values():
             profile = series.profile
-            item = QTreeWidgetItem(
-                [
-                    series.plot.label,
-                    f"({profile.col}, {profile.row})",
-                    _held_text(profile.fixed, profile.fixed_labels) or "–",
-                    f"{profile.valid_count}/{len(profile.values)}",
-                ]
-            )
+            item = QTreeWidgetItem([series.plot.label, *self._row_texts(series)])
             item.setData(0, Qt.ItemDataRole.UserRole, series.key)
             item.setFlags(
                 item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEditable
@@ -1172,6 +1403,18 @@ class ProfileDock(QgsDockWidget):
         for column in range(self._list.columnCount()):
             self._list.resizeColumnToContents(column)
         self._list.blockSignals(False)
+
+    def _row_texts(self, series: _Series) -> list[str]:
+        """The Pixel, Slice and Valid cells of a series' row."""
+        profile = series.profile
+        held = _held_text(profile.fixed, profile.fixed_labels)
+        if held and series.pick.follow:
+            held += FOLLOW_MARK
+        return [
+            f"({profile.col}, {profile.row})",
+            held or "–",
+            f"{profile.valid_count}/{len(profile.values)}",
+        ]
 
     def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         series = self._series.get(item.data(0, Qt.ItemDataRole.UserRole))
@@ -1307,6 +1550,46 @@ class ProfileDock(QgsDockWidget):
         path, _ = QFileDialog.getSaveFileName(self, "Save Plot", "timeseries.png", "PNG (*.png)")
         if path:
             self._plot.grab().save(path)
+
+
+def _choose_values(
+    parent: QWidget, title: str, values: Sequence[tuple[int, str, bool]]
+) -> list[int]:
+    """A checklist of ``(step, label, ticked)``; the steps ticked, or [] if cancelled."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(title)
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(QLabel("Add a series for each value ticked:", dialog))
+    listing = QListWidget(dialog)
+    for step, label, ticked in values:
+        item = QListWidgetItem(label)
+        item.setData(Qt.ItemDataRole.UserRole, step)
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        item.setCheckState(Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
+        listing.addItem(item)
+    layout.addWidget(listing)
+    buttons = QDialogButtonBox(
+        QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dialog
+    )
+    everything = buttons.addButton("All", QDialogButtonBox.ButtonRole.ActionRole)
+    nothing = buttons.addButton("None", QDialogButtonBox.ButtonRole.ActionRole)
+
+    def tick_all(state: Qt.CheckState) -> None:
+        for row in range(listing.count()):
+            listing.item(row).setCheckState(state)
+
+    everything.clicked.connect(lambda _=False: tick_all(Qt.CheckState.Checked))
+    nothing.clicked.connect(lambda _=False: tick_all(Qt.CheckState.Unchecked))
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    if not dialog.exec():
+        return []
+    return [
+        int(listing.item(row).data(Qt.ItemDataRole.UserRole))
+        for row in range(listing.count())
+        if listing.item(row).checkState() == Qt.CheckState.Checked
+    ]
 
 
 def _y_title(profiles: Sequence[PixelProfile]) -> str:

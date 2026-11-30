@@ -339,6 +339,8 @@ class AxisScrubber(QWidget):
 
     #: A variable was picked in the search box: the dock finds or adds its layer.
     variablePicked = pyqtSignal(str)
+    #: The layer moved to another slice (the layer is the argument).
+    sliceChanged = pyqtSignal(object)
 
     def __init__(self, parent: QWidget | None = None, stretch=None):
         super().__init__(parent)
@@ -890,6 +892,7 @@ class AxisScrubber(QWidget):
         if not changed:
             return
         self._remember(self._provider.indices())
+        self.sliceChanged.emit(self._layer)
 
         # The slice changed, so the old min/max describes data that is no longer on
         # screen -- which is what made a layer white out when a later slice fell
@@ -935,6 +938,8 @@ class DatacubeDock(QgsDockWidget):
     #: A variable picked in the search has no layer yet: ``(uri, next_to)``, the
     #: layer to add and the one it was searched from. The plugin adds it.
     variableRequested = pyqtSignal(object, object)
+    #: A layer moved to another slice, from the sliders or the search.
+    sliceChanged = pyqtSignal(object)
 
     def __init__(self, iface, parent: QWidget | None = None, stretch=None):
         super().__init__(PANEL_TITLE, parent)
@@ -946,6 +951,7 @@ class DatacubeDock(QgsDockWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self._scrubber = AxisScrubber(body, stretch)
         self._scrubber.variablePicked.connect(self._on_variable_picked)
+        self._scrubber.sliceChanged.connect(self.sliceChanged)
         self._versions = VersionPanel(body)
         self._versions.historyRequested.connect(self.historyRequested)
         self._attributes = AttributePanel(body)

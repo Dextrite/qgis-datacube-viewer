@@ -29,10 +29,30 @@ A pick still reading after 5 seconds shows its progress above the map, with
 **Cancel**; how long it takes depends largely on how the data is chunked. Closing
 that message does not stop the read.
 
+## The slice of the other axes
+
+A series along time still has to be at *some* slice of the other axes, say a sensor or
+a depth. By default it **follows the slider**: it shows the slice the layer's sliders
+are on, is drawn dashed, and is read again, in the background, shortly after the
+sliders stop moving. Its **Slice** column ends in ↻. Move the sensor slider and the
+series becomes the other sensor's.
+
+Right-click a series in the list and untick **Follow the slider** to **pin** it at the
+slice it shows now; tick it again to follow. In **Settings → Options → Datacube
+Viewer → New series**, choose whether new series follow or stay at the slice they were
+picked at.
+
+**Apply to sensor…** (or whichever axis the series holds) in the same menu makes a
+pinned series for each value you tick, at the same pixel, each in a colour and marker
+of its own and named after its value. The values offered are those of the layer's
+subset; a value a pinned series is already at starts unticked. The series that was
+right-clicked keeps its own setting. Following and the copies' names are saved with
+the project.
+
 ## What is read
 
-The other axes stay where the layer's sliders are when you pick, and the list under
-the plot says where (**Slice**, for example `sensor=AMSR2`, or `sensor=2` for an axis without labels). Values are read at full
+The other axes are held at the layer's sliders, as of the pick or following them
+(see above), and the list under the plot says where (**Slice**, for example `sensor=AMSR2`, or `sensor=2` for an axis without labels). Values are read at full
 resolution, like Identify, with scale factors applied; nodata steps leave a gap in
 the line. A time axis is spaced by date, so a gap in acquisitions shows as one; a
 numeric axis is spaced by value; other axes, such as sensor names, step evenly.

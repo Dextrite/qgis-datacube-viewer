@@ -82,6 +82,20 @@ def set_plot_series_menu(layers: str, levels: str) -> None:
 SERIES_HIDDEN_COLUMNS_KEY = f"{_PREFIX}/plot_series/hidden_columns"
 
 
+#: Whether a new series follows the layer's slider ("follow") or stays on the slice
+#: it was picked at ("pin").
+SERIES_SLICE_KEY = f"{_PREFIX}/plot_series/slice"
+SERIES_SLICES = ("follow", "pin")
+
+
+def series_slice() -> str:
+    return _choice(SERIES_SLICE_KEY, SERIES_SLICES, "follow")
+
+
+def set_series_slice(mode: str) -> None:
+    QgsSettings().setValue(SERIES_SLICE_KEY, mode)
+
+
 #: Key of the colour palette of the Timeseries plot. Whether it exists is the plot's
 #: business: an unknown one falls back to the default there.
 SERIES_PALETTE_KEY = f"{_PREFIX}/plot_series/palette"

@@ -334,6 +334,9 @@ class DatacubeViewerPlugin:
         if self._toolbar is not None:
             self._toolbar.addAction(toggle)
         self._profile_tool = self._profile_dock.tool()
+        # Series that follow the sliders are read again when these move.
+        if self._cube_dock is not None:
+            self._cube_dock.sliceChanged.connect(self._profile_dock.on_slice_changed)
 
         canvas.contextMenuAboutToShow.connect(self._on_canvas_menu)
 
@@ -386,6 +389,8 @@ class DatacubeViewerPlugin:
         provider = layer.dataProvider()
         if provider.setIndices(indices):
             layer.triggerRepaint()
+            if self._profile_dock is not None:
+                self._profile_dock.on_slice_changed(layer)
         elif error := provider.lastError():
             # The store no longer has the slice the project was saved on. Said out
             # loud: the layer is left on the slice it was created with, which is

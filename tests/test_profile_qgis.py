@@ -492,7 +492,7 @@ def test_series_along_another_axis_wait_for_the_axis_to_be_chosen(dock, layers) 
     assert [s.label for s in dock.plot().series()] == ["#1 cube4d"]
     assert dock.series_list().topLevelItem(1).isDisabled()
     # Held where the layer's sliders were: sensor 0 by default.
-    assert dock.series_list().topLevelItem(0).text(2) == "sensor=0"
+    assert dock.series_list().topLevelItem(0).text(2).startswith("sensor=0")
 
 
 def test_a_failed_read_is_reported_not_raised(dock, layers) -> None:
@@ -675,3 +675,103 @@ def test_hovering_reads_out_every_series_at_that_step(dock, layers) -> None:
     assert zoomed[1] - zoomed[0] == pytest.approx((hi - lo) / 2)
     plot.reset_view()
     assert plot.x_range() == (lo, hi)
+
+
+# ------------------------------------------------------------ follow and fan-out
+def _sensor(layer, value: int) -> None:
+    assert layer.dataProvider().setIndices({"sensor": value})
+
+
+def test_a_series_follows_the_layers_slider_by_default(dock, layers) -> None:
+    from datacube_viewer.gui.profile_panel import FOLLOW_MARK
+
+    layer = layers["cube4d"]
+    _sensor(layer, 0)
+    dock.pick(layer, "time", _point(5, 3))
+    (series,) = dock.plot().series()
+    assert series.live
+    np.testing.assert_array_equal(series.values, 0 + 100 * np.arange(4) + 35)
+    assert dock.series_list().topLevelItem(0).text(2) == "sensor=0" + FOLLOW_MARK
+
+    _sensor(layer, 2)
+    dock.on_slice_changed(layer)
+    dock._apply_follow()
+    np.testing.assert_array_equal(dock.plot().series()[0].values, 2000 + 100 * np.arange(4) + 35)
+    assert dock.series_list().topLevelItem(0).text(2) == "sensor=2" + FOLLOW_MARK
+
+
+def test_a_pinned_series_stays_where_it_was_picked(dock, layers) -> None:
+    layer = layers["cube4d"]
+    _sensor(layer, 1)
+    dock.pick(layer, "time", _point(5, 3), follow=False)
+    assert not dock.plot().series()[0].live
+    _sensor(layer, 2)
+    dock.on_slice_changed(layer)
+    dock._apply_follow()
+    np.testing.assert_array_equal(dock.plot().series()[0].values, 1000 + 100 * np.arange(4) + 35)
+
+
+def test_the_setting_decides_what_a_new_series_does(dock, layers) -> None:
+    from datacube_viewer import settings
+
+    try:
+        settings.set_series_slice("pin")
+        dock.pick(layers["cube4d"], "time", _point(5, 3))
+        assert not dock.plot().series()[0].live
+    finally:
+        settings.set_series_slice("follow")
+
+
+def test_a_series_is_pinned_and_set_to_follow_again_from_the_list(dock, layers) -> None:
+    layer = layers["cube4d"]
+    _sensor(layer, 0)
+    dock.pick(layer, "time", _point(5, 3))
+    key = dock.plot().series()[0].key
+    dock.set_follow([key], False)
+    assert not dock.plot().series()[0].live
+    _sensor(layer, 1)
+    dock.on_slice_changed(layer)
+    dock._apply_follow()
+    np.testing.assert_array_equal(dock.plot().series()[0].values, 100 * np.arange(4) + 35)
+    dock.set_follow([key], True)  # reads at the slice the layer is on now
+    np.testing.assert_array_equal(dock.plot().series()[0].values, 1000 + 100 * np.arange(4) + 35)
+
+
+def test_a_layer_without_other_axes_has_nothing_to_follow(dock, layers) -> None:
+    dock.pick(layers["cube"], "time", _point(2, 1))
+    assert not dock.plot().series()[0].live
+
+
+def test_applying_to_an_axis_makes_a_pinned_series_for_each_value(dock, layers) -> None:
+    layer = layers["cube4d"]
+    _sensor(layer, 0)
+    dock.pick(layer, "time", _point(5, 3))
+    key = dock.plot().series()[0].key
+    assert dock._fan_axes(dock._picks_of([key])) == ["sensor"]
+    assert dock.fan_out([key], "sensor", [1, 2]) == 2
+    series = dock.plot().series()
+    assert len(series) == 3
+    assert [s.live for s in series] == [True, False, False]
+    assert [s.slot for s in series] == [0, 1, 2]  # styles of their own
+    assert series[1].label.endswith("sensor=1") and series[2].label.endswith("sensor=2")
+    np.testing.assert_array_equal(series[2].values, 2000 + 100 * np.arange(4) + 35)
+    # The one that follows moves; the copies stay.
+    _sensor(layer, 1)
+    dock.on_slice_changed(layer)
+    dock._apply_follow()
+    values = [s.values for s in dock.plot().series()]
+    np.testing.assert_array_equal(values[0], 1000 + 100 * np.arange(4) + 35)
+    np.testing.assert_array_equal(values[2], 2000 + 100 * np.arange(4) + 35)
+
+
+def test_follow_and_clone_names_are_saved_in_the_project(dock, layers) -> None:
+    layer = layers["cube4d"]
+    _sensor(layer, 0)
+    dock.pick(layer, "time", _point(5, 3))
+    dock.fan_out([dock.plot().series()[0].key], "sensor", [2])
+    state = dock.to_state()
+    assert [(p["follow"], p["suffix"]) for p in state["picks"]] == [(True, ""), (False, "sensor=2")]
+    dock.clear()
+    assert dock.restore_state(state) == 2
+    assert [s.live for s in dock.plot().series()] == [True, False]
+    assert dock.plot().series()[1].label.endswith("sensor=2")
