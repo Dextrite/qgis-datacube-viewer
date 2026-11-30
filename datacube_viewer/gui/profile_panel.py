@@ -1213,7 +1213,7 @@ class ProfileDock(QgsDockWidget):
                     variable=pick.variable,
                     indices={**pick.indices, name: int(step)},
                     follow=False,
-                    suffix=f"{name}={axis.label_at(step)}",
+                    suffix=f"{name}={axis.labels[step] if step < len(axis.labels) else step}",
                 ):
                     started += 1
         return started
