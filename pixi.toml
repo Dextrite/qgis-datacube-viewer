@@ -31,6 +31,10 @@ libabseil = "20260526.*"
 
 [feature.qgis4.dependencies]
 qgis = ">=4.4,<5"
+# libqgis_core of the linux-64 qgis 4.4.0 build links libdraco.so.11 (draco 1.5.9),
+# but it depends on draco only through libpdal-draco, whose older builds pin
+# draco 1.5.7 (libdraco.so.9). The solver took those and the import failed.
+draco = ">=1.5.9"
 
 [environments]
 # `pixi run test` stays QGIS 3, the LTR until 4.4 replaces it in March 2027.
