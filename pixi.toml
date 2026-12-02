@@ -1,7 +1,7 @@
 [workspace]
 name = "datacube-viewer-plugin"
 channels = ["conda-forge"]
-# win-64 is here so the suite can be run on a Windows dev machine; CI is linux-64.
+# CI runs both: linux-64 gates, win-64 reports (see the test-qgis job).
 platforms = ["linux-64", "win-64"]
 
 # Development / CI environment. QGIS comes from conda-forge so the same
@@ -24,6 +24,10 @@ ruff = "*"
 # newest, which is how QGIS 4 would have arrived unannounced.
 [feature.qgis3.dependencies]
 qgis = "3.44.*"
+# qgis 3.44.14 was built before libprotobuf build 4 moved to abseil 20260817, and
+# its declared range lets the solver take that build anyway: qgis_core then fails
+# to load ("procedure not found" on Windows). Stay on the abseil it was built with.
+libabseil = "20260526.*"
 
 [feature.qgis4.dependencies]
 qgis = ">=4.4,<5"
