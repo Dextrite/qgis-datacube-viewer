@@ -36,7 +36,12 @@ def stores(tmp_path, store_uri: str) -> dict[str, str]:
     nc.write_bytes(b"CDF\x01")
     tif = tmp_path / "image.tif"
     tif.write_bytes(b"II*\x00")
-    return {"zarr": str(zarr), "netcdf": str(nc), "icechunk": store_uri, "other": str(tif)}
+    return {
+        "zarr": zarr.as_posix(),
+        "netcdf": nc.as_posix(),
+        "icechunk": store_uri,
+        "other": tif.as_posix(),
+    }
 
 
 class Recorder:

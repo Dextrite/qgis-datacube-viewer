@@ -154,7 +154,7 @@ class StretchService(QObject):
         return True
 
     def is_fitting(self, layer: QgsRasterLayer | None) -> bool:
-        return layer is not None and layer.id() in self._fits
+        return layer is not None and not _gone(layer) and layer.id() in self._fits
 
     def fit_status(self, layer: QgsRasterLayer | None) -> tuple[float, float] | None:
         """``(seconds waited, percent done)`` of ``layer``'s running fit, or None.
@@ -162,7 +162,8 @@ class StretchService(QObject):
         Polled from the main thread: ``QgsTask.progressChanged`` is emitted on the
         worker thread, and the task's progress is safe to read from any.
         """
-        task = self._fits.get(layer.id()) if layer is not None else None
+        # A timer polls this, and the layer can be deleted between two ticks.
+        task = self._fits.get(layer.id()) if layer is not None and not _gone(layer) else None
         if task is None:
             return None
         return time.monotonic() - task.requested_at, float(task.progress())
@@ -176,6 +177,8 @@ class StretchService(QObject):
         task: ScanTask,
         ok: bool,
     ) -> None:
+        if sip.isdeleted(self):
+            return  # the plugin was unloaded while this ran: nobody left to tell
         if self._fits.get(layer_id) is task:
             del self._fits[layer_id]
         # The layer itself, not a project lookup: the loader starts the fit before
@@ -304,6 +307,8 @@ class StretchService(QObject):
     def _clip_done(
         self, layer: QgsRasterLayer, layer_id: str, key: tuple, task: ScanTask, ok: bool
     ) -> None:
+        if sip.isdeleted(self):
+            return  # the plugin was unloaded while this ran: nobody left to tell
         if self._clips.get(layer_id) is task:
             del self._clips[layer_id]
         if _gone(layer) or not ok or task.scan is None:
@@ -323,7 +328,7 @@ class StretchService(QObject):
         self._cancel(self._fits, layer_id)
         self._cancel(self._clips, layer_id)
         timer = self._timers.pop(layer_id, None)
-        if timer is not None:
+        if timer is not None and not sip.isdeleted(timer):
             timer.stop()
         self._clip_state.pop(layer_id, None)
         self._watched.pop(layer_id, None)
@@ -342,7 +347,8 @@ class StretchService(QObject):
     @staticmethod
     def _cancel(tasks: dict[str, ScanTask], layer_id: str) -> None:
         task = tasks.pop(layer_id, None)
-        if task is not None:
+        # The task manager deletes a finished task's C++ side under the Python one.
+        if task is not None and not sip.isdeleted(task):
             task.cancel()
 
 

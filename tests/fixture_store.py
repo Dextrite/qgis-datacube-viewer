@@ -386,7 +386,7 @@ def build_plain_zarr_store(path: str | Path, *, overwrite: bool = True) -> str:
     root.attrs.update({"title": "Plain Zarr v3 test store", "Conventions": "CF-1.11"})
     _write_conv_structure(root, zarr)
     _fill_conv(root, offset=0)
-    return str(target)
+    return Path(target).as_posix()
 
 
 def write_small_netcdf(
@@ -442,7 +442,7 @@ def write_small_netcdf(
                 var = ds.createVariable(name, "f4", ("time", "y", "x"))
                 var[:] = np.arange(steps * ny * nx, dtype="float32").reshape(steps, ny, nx) + index
             var.grid_mapping = "spatial_ref"
-    return str(path)
+    return Path(path).as_posix()
 
 
 if __name__ == "__main__":  # pragma: no cover - manual use
