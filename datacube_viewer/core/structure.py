@@ -91,13 +91,25 @@ def _dataset_difference(ours: DatasetInfo, theirs: DatasetInfo) -> str | None:
         return (
             f"has pyramid levels named ({', '.join(their_levels)}), not ({', '.join(our_levels)})"
         )
+    for name in our_variables:
+        our_var_levels = tuple(level.name for level in ours.levels_with_variable(name))
+        their_var_levels = tuple(level.name for level in theirs.levels_with_variable(name))
+        if our_var_levels != their_var_levels:
+            return (
+                f"has variable '{name}' at levels ({', '.join(their_var_levels)}), "
+                f"not ({', '.join(our_var_levels)})"
+            )
     return None
 
 
 def _variable_dims(dataset: DatasetInfo) -> dict[str, tuple[str, ...]]:
-    """Each selectable variable's dimension names, from the base level."""
-    variables = dataset.base.variables
-    return {name: tuple(variables[name].dims) for name in dataset.variable_names}
+    """Each selectable variable's dimension names, from its finest level."""
+    out: dict[str, tuple[str, ...]] = {}
+    for name in dataset.all_variable_names:
+        info = dataset.variable_info(name)
+        if info is not None:
+            out[name] = tuple(info.dims)
+    return out
 
 
 def _name(path: str) -> str:

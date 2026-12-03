@@ -1010,12 +1010,24 @@ class DatacubeLoadDialog(QDialog):
             # RGB store) — the list order *is* the channel order, so listing them in
             # the store's arbitrary Zarr order would silently scramble the composite.
             default_bands = choose_bands(dataset)
+            everywhere = set(dataset.variable_names)
             ordered = list(default_bands) + [
-                name for name in dataset.variable_names if name not in default_bands
+                name for name in dataset.all_variable_names if name not in default_bands
             ]
             for name in ordered:
-                info = dataset.base.variables[name]
-                item = QListWidgetItem(f"{name}   [{info.dtype}]")
+                levels = dataset.levels_with_variable(name)
+                info = levels[0].variables[name] if levels else None
+                partial = name not in everywhere
+                # Show where a partial-level band starts, or its levels when finest is included.
+                if partial and levels:
+                    suffix = (
+                        f"   (from {levels[0].name})"
+                        if levels[0].name != dataset.base.name
+                        else f"   ({', '.join(level.name for level in levels)})"
+                    )
+                else:
+                    suffix = ""
+                item = QListWidgetItem(f"{name}   [{info.dtype if info else '?'}]{suffix}")
                 item.setData(Qt.ItemDataRole.UserRole, name)
                 item.setFlags(
                     item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled
@@ -1023,16 +1035,15 @@ class DatacubeLoadDialog(QDialog):
                 item.setCheckState(
                     Qt.CheckState.Checked if name in default_bands else Qt.CheckState.Unchecked
                 )
-                if info.long_name != name:
-                    item.setToolTip(info.long_name)
-                self._band_list.addItem(item)
-            for name in dataset.all_variable_names:
-                if name in dataset.variable_names:
-                    continue
-                item = QListWidgetItem(f"{name}   (not at every level)")
-                item.setData(Qt.ItemDataRole.UserRole, name)
-                item.setFlags(Qt.ItemFlag.ItemIsUserCheckable)  # visible but unselectable
-                item.setCheckState(Qt.CheckState.Unchecked)
+                tip = info.long_name if info is not None and info.long_name != name else ""
+                if partial and levels:
+                    tip = (f"{tip}\n" if tip else "") + (
+                        "Not at every level; loads over "
+                        + ", ".join(level.name for level in levels)
+                        + "."
+                    )
+                if tip:
+                    item.setToolTip(tip)
                 self._band_list.addItem(item)
 
             for axis in dataset.axes:
@@ -1102,12 +1113,24 @@ class DatacubeLoadDialog(QDialog):
             return None
         return bbox
 
-    def _cropped_dataset(self, bbox) -> DatasetInfo | None:
-        """The dataset as the crop leaves it, or None when the extent misses it."""
-        if self._dataset is None or bbox is None:
-            return self._dataset
-        snapped = self._dataset.snap(BBox(*bbox))
-        return self._dataset.cropped(snapped) if snapped is not None else None
+    def _cropped_dataset(self, bbox, bands: tuple[str, ...] | None = None) -> DatasetInfo | None:
+        """The dataset as the crop leaves it, or None when the extent misses it.
+
+        When ``bands`` is given, narrows the dataset to the levels carrying them
+        (see :meth:`DatasetInfo.for_variables`) so previews read at the bands' own levels.
+        """
+        dataset = self._dataset
+        if dataset is None:
+            return None
+        if bands:
+            try:
+                dataset = dataset.for_variables(bands)
+            except ValueError:
+                return None
+        if bbox is None:
+            return dataset
+        snapped = dataset.snap(BBox(*bbox))
+        return dataset.cropped(snapped) if snapped is not None else None
 
     def _update_crop_note(self) -> None:
         dataset = self._dataset
@@ -1151,8 +1174,8 @@ class DatacubeLoadDialog(QDialog):
         if dataset is None:
             return []
         entries = [
-            variable_entry(name, dataset.base.variables[name].long_name)
-            for name in dataset.variable_names
+            variable_entry(name, info.long_name if (info := dataset.variable_info(name)) else "")
+            for name in dataset.all_variable_names
         ]
         for axis in dataset.axes:
             picker = self._axis_pickers.get(axis.name)
@@ -1167,11 +1190,10 @@ class DatacubeLoadDialog(QDialog):
 
     def _filter_bands(self, query: str) -> None:
         """Hide the variables that do not match. Hidden ones keep their tick."""
-        variables = self._dataset.base.variables if self._dataset is not None else {}
 
         def text(item: QListWidgetItem) -> str:
             name = str(item.data(Qt.ItemDataRole.UserRole))
-            info = variables.get(name)
+            info = self._dataset.variable_info(name) if self._dataset is not None else None
             return f"{name} {info.long_name}" if info is not None else name
 
         items = [self._band_list.item(row) for row in range(self._band_list.count())]
@@ -1320,7 +1342,7 @@ class DatacubeLoadDialog(QDialog):
         # and resamples — no metadata walk, and so no PROJ. Describing the store on
         # the worker is what crashed QGIS with an access violation inside
         # proj_create; see core.crs.
-        dataset = self._cropped_dataset(uri.bbox)
+        dataset = self._cropped_dataset(uri.bbox, bands)
         if dataset is None:  # an extent that misses the dataset: nothing to show
             self._set_preview(None)
             return

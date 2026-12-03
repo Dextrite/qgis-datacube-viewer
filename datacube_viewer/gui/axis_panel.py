@@ -572,16 +572,18 @@ class AxisScrubber(QWidget):
         """The layer's axis values, then its dataset's variables, in that order.
 
         Axis values first: with a layer selected, a slice of it is what is most
-        often wanted. Only the axes this layer has, as on the sliders.
+        often wanted. Only the axes this layer has, as on the sliders. Variables come
+        from the un-narrowed dataset on the store so bands native to finer or coarser
+        levels are all reachable from any layer.
         """
-        dataset = self._dataset()
         entries: list[SearchEntry] = []
         for row in self._rows:
             labels = [row.axis.label_at(i) for i in row.steps]
             entries += axis_entries(row.axis.name, labels, row.steps)
-        variables = dataset.base.variables
-        for name in dataset.variable_names:
-            info = variables.get(name)
+        context = self._provider.context
+        full = context.store.dataset(context.dataset.path) or context.dataset
+        for name in full.all_variable_names:
+            info = full.variable_info(name)
             entries.append(variable_entry(name, info.long_name if info is not None else ""))
         return entries
 
@@ -1002,16 +1004,40 @@ class DatacubeDock(QgsDockWidget):
                 return
         if uri.bands == (name,):
             return  # the layer it was searched from
-        dataset = current.dataProvider().context.dataset
-        wanted = {axis.name for axis in axes_for_bands(dataset, (name,))}
+        # Resolve against the un-narrowed dataset so partial-level variables get
+        # their own axes, and drop any manual level pin the target variable lacks.
+        context = current.dataProvider().context
+        full = context.store.dataset(context.dataset.path) or context.dataset
+        try:
+            target_dataset = full.for_variables((name,))
+        except ValueError:
+            target_dataset = full
+        wanted = {axis.name for axis in axes_for_bands(target_dataset, (name,))}
         indices = {
             axis: index
             for axis, index in current.dataProvider().indices().items()
             if axis in wanted
         }
         subset = {axis: steps for axis, steps in uri.subset.items() if axis in wanted}
+        level_strategy = uri.level_strategy
+        level_name = uri.level_name
+        if (
+            level_strategy == "manual"
+            and level_name
+            and target_dataset.level_by_name(level_name) is None
+        ):
+            level_strategy = "auto"
+            level_name = None
         self.variableRequested.emit(
-            replace(uri, bands=(name,), indices=indices, subset=subset), current
+            replace(
+                uri,
+                bands=(name,),
+                indices=indices,
+                subset=subset,
+                level_strategy=level_strategy,
+                level_name=level_name,
+            ),
+            current,
         )
 
     def _on_ref_switched(self, layer) -> None:

@@ -659,8 +659,9 @@ class DatacubeViewerPlugin:
 
         The layers are the ones Add in the dialog makes when every variable is ticked
         and nothing else is touched: one single-band layer per variable, the first
-        slice of every axis, and for Icechunk the ``main`` branch. A variable missing
-        from some pyramid levels is left out, as the dialog cannot select it either.
+        slice of every axis, and for Icechunk the ``main`` branch. A variable that is
+        missing from some pyramid levels is included too: its layer is built on the
+        levels that carry it, starting at its own finest level.
 
         On the GUI thread, like :meth:`add_layers`, which opens each layer's store
         there anyway; a dropped store is local, and describing it needs PROJ, which
@@ -680,17 +681,18 @@ class DatacubeViewerPlugin:
 
         made: list[QgsRasterLayer] = []
         for dataset in store.datasets:
-            if not dataset.variable_names:
+            names = dataset.all_variable_names
+            if not names:
                 continue
             uri = LayerUri(
                 store_uri=store_uri,
                 dataset=dataset.path,
                 snapshot_id=store.snapshot_id,
-                bands=tuple(dataset.variable_names),
+                bands=names,
                 kind=store.kind,
             )
             made.extend(self.add_layers(per_variable(uri)))
-        if not made and not any(dataset.variable_names for dataset in store.datasets):
+        if not made and not any(dataset.all_variable_names for dataset in store.datasets):
             self._report_unopened(store_uri, "it holds no variable that can be shown on a map")
         return made
 

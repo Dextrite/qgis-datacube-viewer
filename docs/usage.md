@@ -68,6 +68,19 @@ them, and the colour range fitted to the whole cube is fitted to them (see
 [Colour range](colour-range.md)). The subset is saved with the layer, in its source
 (`subset=time=12..23,sensor=0;2`).
 
+## Variables not present at every level
+
+A variable does not have to exist at every level of a multiscale pyramid. Variables
+that begin at a coarser level are listed with their available levels and can be
+selected like any other: when loaded on their own (or with **One layer per
+variable** ticked), each layer uses the pyramid levels that carry it, starting at
+its own finest level.
+
+A multi-band layer requires all selected variables to start at the same finest
+level. Combining variables with the same native level builds a composite at that
+level; mixing variables that start at different levels is rejected rather than
+silently downsampling to the coarsest level.
+
 ## Cropping to an extent
 
 Under **Dataset** in the dialog, tick **Crop to extent** to load only part of the

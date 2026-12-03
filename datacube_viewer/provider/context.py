@@ -30,6 +30,7 @@ from ..core import (
     DatasetInfo,
     DatasetReader,
     ExtentError,
+    MetadataError,
     NoDatasetsError,
     NoSuchAxisError,
     NoSuchVariableError,
@@ -95,13 +96,14 @@ class LayerView:
 def choose_bands(dataset: DatasetInfo, requested: tuple[str, ...] = ()) -> tuple[str, ...]:
     """Resolve the band list, defaulting to something that renders sensibly.
 
-    An explicit request wins, minus any name the dataset does not have at every
-    level. Otherwise: red/green/blue if all three exist (in that order, whatever
-    order the store lists them in), else every pyramid-capable variable.
+    An explicit request wins for any name present at *some* level (see
+    :meth:`DatasetInfo.for_variables`). Otherwise: red/green/blue if all three
+    exist at every level, else every variable that does.
     """
-    available = dataset.variable_names
+    everywhere = dataset.variable_names
+    anywhere = dataset.all_variable_names
     if requested:
-        kept = tuple(name for name in requested if name in available)
+        kept = tuple(dict.fromkeys(name for name in requested if name in anywhere))
         if kept:
             return kept
         # Asking for specific variables and getting none of them is an error, not a
@@ -111,9 +113,9 @@ def choose_bands(dataset: DatasetInfo, requested: tuple[str, ...] = ()) -> tuple
         # project into a silent multi-band composite instead of a clear complaint.
         raise NoSuchVariableError(
             f"None of the requested variables exist in {dataset.path!r}: {', '.join(requested)}.",
-            hint=f"Available: {', '.join(available) or '(none)'}",
+            hint=f"Available: {', '.join(anywhere) or '(none)'}",
         )
-    lowered = {name.lower(): name for name in available}
+    lowered = {name.lower(): name for name in everywhere}
     rgb = []
     for role in ("red", "green", "blue"):
         for candidate, mapped in _RGB_ALIASES.items():
@@ -122,7 +124,9 @@ def choose_bands(dataset: DatasetInfo, requested: tuple[str, ...] = ()) -> tuple
                 break
     if len(rgb) == 3:
         return tuple(rgb)
-    return available
+    # A dataset whose levels each carry different variables has no common band; its
+    # first variable still has to open as something.
+    return everywhere or anywhere[:1]
 
 
 def default_indices(
@@ -326,12 +330,44 @@ class LayerContext:
         """
         handle = open_store(uri.store_uri, uri.effective_ref, kind=uri.kind)  # type: ignore[arg-type]
         store = describe_store(handle, crs_override=uri.crs_override)
+        self._bind(handle, store, uri, check_indices=check_indices)
+
+    def _bind(
+        self,
+        handle: StoreHandle,
+        store: StoreInfo,
+        uri: LayerUri,
+        check_indices: bool = False,
+    ) -> None:
+        """Resolve dataset, bands, level pin, crop and indices on an open store."""
         dataset = pick_dataset(store, uri.dataset)
         if check_indices and (
             (error := subset_error(dataset, uri.subset))
             or (error := index_error(dataset, uri.indices, uri.subset))
         ):
             raise error
+
+        # A band that exists only at some levels gets a pyramid made of the levels
+        # that have it, so the layer starts at the band's own finest level instead of
+        # claiming a resolution it cannot read. The crop then snaps to that base.
+        bands = choose_bands(dataset, uri.bands)
+        try:
+            dataset = dataset.for_variables(bands)
+        except ValueError as exc:
+            raise NoSuchVariableError(
+                str(exc), hint="Load them as separate layers, one variable each."
+            ) from exc
+
+        if (
+            uri.level_strategy == "manual"
+            and uri.level_name
+            and dataset.level_by_name(uri.level_name) is None
+        ):
+            available = ", ".join(lv.name for lv in dataset.levels)
+            raise MetadataError(
+                f"Level {uri.level_name!r} is not available for {', '.join(bands)}.",
+                hint=f"Available levels for this selection: {available}.",
+            )
 
         bbox = None
         if uri.bbox is not None:
@@ -348,7 +384,7 @@ class LayerContext:
         self._store = store
         self._dataset = dataset
         self._reader = DatasetReader(handle, dataset, self._config, uri.nodata)
-        self._bands = choose_bands(dataset, uri.bands)
+        self._bands = bands
         subset = normalise_subset(dataset, uri.subset)
         self._indices = default_indices(dataset, uri.indices, subset)
         # Write back what was actually resolved, so encode() round-trips the real
@@ -455,10 +491,14 @@ class LayerContext:
             return self._handle.snapshot_id != before
 
     def set_bands(self, bands: tuple[str, ...]) -> None:
+        """Switch the variables this layer shows, re-deriving its pyramid.
+
+        Rebinds against the already-open handle and store so no store I/O or PROJ
+        work is repeated and an unpinned branch cannot silently move to a newer
+        snapshot.
+        """
         with self._lock:
-            resolved = choose_bands(self._dataset, bands)
-            self._bands = resolved
-            self._uri = replace(self._uri, bands=resolved)
+            self._bind(self._handle, self._store, replace(self._uri, bands=bands))
 
     def set_indices(self, indices: Mapping[str, int]) -> None:
         """Move to another slice. Raises :func:`index_error`'s error, and stays on the

@@ -532,6 +532,40 @@ class DatasetInfo:
                 seen.setdefault(name, None)
         return tuple(seen)
 
+    def levels_with_variable(self, name: str) -> tuple[LevelInfo, ...]:
+        """Every level that carries ``name``, finest first; empty when none does."""
+        return tuple(level for level in self.levels if name in level.variables)
+
+    def variable_info(self, name: str) -> VariableInfo | None:
+        """Metadata for ``name`` at its finest level, or None when absent everywhere."""
+        levels = self.levels_with_variable(name)
+        return levels[0].variables[name] if levels else None
+
+    def for_variables(self, names: Sequence[str]) -> DatasetInfo:
+        """This dataset narrowed to the pyramid levels carrying all of ``names``.
+
+        All requested variables must start at the same finest level so a multi-band
+        layer never silently drops a variable's native resolution. Returns ``self``
+        unchanged when every level already carries ``names``, and raises
+        ``ValueError`` when any name is absent or they start at different levels.
+        """
+        wanted = tuple(dict.fromkeys(names))
+        if not wanted:
+            return self
+        first = {
+            name: carrying[0] for name in wanted if (carrying := self.levels_with_variable(name))
+        }
+        if len(first) < len(wanted):
+            missing = [name for name in wanted if name not in first]
+            raise ValueError(f"No pyramid level of {self.path!r} has {', '.join(missing)}.")
+        if len({level.name for level in first.values()}) > 1:
+            detail = ", ".join(f"{name} ({level.name})" for name, level in first.items())
+            raise ValueError(
+                f"Variables start at different pyramid levels of {self.path!r}: {detail}."
+            )
+        levels = tuple(lv for lv in self.levels if all(name in lv.variables for name in wanted))
+        return self if len(levels) == len(self.levels) else replace(self, levels=levels)
+
     @property
     def is_multiscale(self) -> bool:
         return len(self.levels) > 1

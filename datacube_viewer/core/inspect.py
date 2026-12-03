@@ -535,7 +535,9 @@ def _json_safe(value: Any) -> Any:
 
 
 # ------------------------------------------------------------------ axis discovery
-def _axes_for(scan: _LevelScan, variables: Mapping[str, VariableInfo]) -> tuple[AxisInfo, ...]:
+def _axes_for(
+    coords: Mapping[str, Any], variables: Mapping[str, VariableInfo]
+) -> tuple[AxisInfo, ...]:
     """Non-spatial dimensions shared by the data variables, with decoded labels.
 
     Ordered as in the variable with the most dimensions, then by name, rather than
@@ -560,7 +562,7 @@ def _axes_for(scan: _LevelScan, variables: Mapping[str, VariableInfo]) -> tuple[
     for dim in order:
         attrs: dict[str, Any] = {}
         labels: tuple[str, ...] = ()
-        array = scan.coords.get(dim)
+        array = coords.get(dim)
         if array is not None and len(array.shape) == 1 and array.shape[0] == sizes[dim]:
             attrs = _attrs(array)
             try:
@@ -639,12 +641,13 @@ def _describe_dataset(
             path=path,
             crs=crs,
             levels=(level,),
-            axes=_axes_for(scan, level.variables),
+            axes=_axes_for(scan.coords, level.variables),
             attrs=dict(attrs),
             style="single-level",
         )
 
     levels: list[LevelInfo] = []
+    scans_by_path: dict[str, _LevelScan] = {}
     first_scan: _LevelScan | None = None
     errors: list[str] = []
     for index, (name, scale) in enumerate(entries):
@@ -659,6 +662,7 @@ def _describe_dataset(
         except MetadataError as exc:
             errors.append(f"{name}: {exc}")
             continue
+        scans_by_path[child_path] = scan
         if first_scan is None:
             first_scan = scan
 
@@ -667,13 +671,21 @@ def _describe_dataset(
 
     crs = resolve_crs(_crs_bundle(root_attrs, attrs, dataset_aux, first_scan), crs_override)
     ordered = levels_sorted(levels)
-    base_variables = ordered[0].variables
+    # Collect variables and coordinates across all levels, finest first, so a band
+    # native to a coarser level still contributes any non-spatial axes it carries.
+    all_variables: dict[str, VariableInfo] = {}
+    all_coords: dict[str, Any] = {}
+    for lv in ordered:
+        for var_name, var_info in lv.variables.items():
+            all_variables.setdefault(var_name, var_info)
+        for coord_name, coord_array in scans_by_path[lv.path].coords.items():
+            all_coords.setdefault(coord_name, coord_array)
     return DatasetInfo(
         name=path.rsplit("/", 1)[-1] or "dataset",
         path=path,
         crs=crs,
         levels=ordered,
-        axes=_axes_for(first_scan, base_variables),
+        axes=_axes_for(all_coords, all_variables),
         attrs=dict(attrs),
         style=style,
     )
