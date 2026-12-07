@@ -188,11 +188,33 @@ class DatacubeOptionsPage(QgsOptionsPageWidget):
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(2, 1)
         layout.addWidget(drops)
+        layout.addWidget(self._build_dialog_group())
         layout.addWidget(self._build_series_group())
         layout.addWidget(self._build_layers_group())
         layout.addWidget(self._build_range_group())
         layout.addWidget(self._build_resampling_group())
         layout.addStretch(1)
+
+    def _build_dialog_group(self) -> QGroupBox:
+        group = QGroupBox("Add Datacube Layer dialog")
+        form = QFormLayout(group)
+        self._levels_view = QComboBox()
+        self._levels_view.addItem("One column per level", "columns")
+        self._levels_view.addItem("One column of dots", "strip")
+        self._levels_view.setCurrentIndex(self._levels_view.findData(settings.band_levels_view()))
+        self._levels_view.setToolTip(
+            "\n".join(
+                (
+                    "How the list of variables shows which pyramid levels have each one.",
+                    "Only shown when some variable is missing from some level.",
+                    "",
+                    "One column per level: headed by the level's resolution.",
+                    "One column of dots: finest to coarsest, \u25cf present, \u25cb missing.",
+                )
+            )
+        )
+        form.addRow("Pyramid levels", self._levels_view)
+        return group
 
     def _build_layers_group(self) -> QGroupBox:
         group = QGroupBox("Layers panel")
@@ -417,6 +439,7 @@ class DatacubeOptionsPage(QgsOptionsPageWidget):
         for kind, combo in self._batch_actions.items():
             set_batch_action(kind, combo.currentData())
         set_shares_matching_dialog(self._share_matching.isChecked())
+        settings.set_band_levels_view(self._levels_view.currentData())
         settings.set_layer_expansion(self._expansion.currentData())
         settings.set_series_slice(self._series_slice.currentData())
         settings.set_plot_series_menu(

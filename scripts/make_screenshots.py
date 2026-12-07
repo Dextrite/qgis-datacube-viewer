@@ -245,8 +245,8 @@ def shot_dialog(out: Path) -> None:
     dialog._on_connect()
     if not pump(lambda: dialog._store is not None and dialog._dataset is not None):
         raise SystemExit(f"the dialog never connected to {DIALOG_STORE}")
-    for row in range(dialog._band_list.count()):
-        dialog._band_list.item(row).setCheckState(Qt.CheckState.Checked)
+    for name in dialog._band_list.names():
+        dialog._band_list.set_checked(name)
     for name, index in (("sensor", 0), ("time", 0)):
         if name in dialog._axis_pickers:
             dialog._axis_pickers[name].set_value(index)

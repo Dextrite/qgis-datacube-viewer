@@ -89,7 +89,7 @@ def test_choosing_a_recent_store_loads_it(dialog, store_uri: str) -> None:
     assert pump(lambda: dialog._store is not None and dialog._dataset is not None)
     assert dialog._connected_uri == store_uri
     assert dialog._dataset_combo.count() > 0
-    assert dialog._band_list.count() > 0
+    assert dialog._band_list.names()
     assert dialog.build_uri().store_uri == store_uri
 
 
@@ -99,7 +99,7 @@ def test_switching_stores_drops_the_previous_one(connected, store_uri, tmp_path)
     They would still be checked, still be loadable, and now be labelled with the
     new store's URI -- which is the one state worse than showing nothing.
     """
-    assert connected._band_list.count() > 0
+    assert connected._band_list.names()
     missing = str(tmp_path / "nowhere")
     connected._uri_combo.addItem(missing)
     connected._uri_combo.setCurrentText(missing)
@@ -109,7 +109,7 @@ def test_switching_stores_drops_the_previous_one(connected, store_uri, tmp_path)
 
     assert connected._connected_uri == ""
     assert connected._store is None
-    assert connected._band_list.count() == 0
+    assert not connected._band_list.names()
     assert connected._dataset_combo.count() == 0
     assert not connected._add_button.isEnabled()
 
@@ -117,14 +117,14 @@ def test_switching_stores_drops_the_previous_one(connected, store_uri, tmp_path)
 def test_reconnecting_to_the_same_store_keeps_the_form(connected, store_uri: str) -> None:
     """Re-picking the store already shown must not throw the selection away."""
     datasets = connected._dataset_combo.count()
-    bands = connected._band_list.count()
+    bands = connected._band_list.names()
     assert connected._uri_combo.findText(store_uri) >= 0
 
     connected._uri_combo.activated.emit(connected._uri_combo.findText(store_uri))
     QgsApplication.processEvents()
 
     assert connected._dataset_combo.count() == datasets
-    assert connected._band_list.count() == bands
+    assert connected._band_list.names() == bands
 
 
 def test_a_connect_already_in_flight_is_not_started_twice(connected, store_uri: str) -> None:
@@ -380,33 +380,25 @@ def test_bands_default_to_rgb(connected) -> None:
 
 def test_band_list_starts_in_channel_order(connected) -> None:
     """The list order is the channel order, so the checked bands must lead it."""
-    names = [
-        connected._band_list.item(i).data(Qt.ItemDataRole.UserRole)
-        for i in range(connected._band_list.count())
-    ]
-    assert names[:3] == ["red", "green", "blue"]
+    assert connected._band_list.names()[:3] == ("red", "green", "blue")
 
 
 def test_all_variables_are_listed(connected) -> None:
-    listed = {
-        connected._band_list.item(i).data(Qt.ItemDataRole.UserRole)
-        for i in range(connected._band_list.count())
-    }
-    assert listed == {"red", "green", "blue", "nir"}
+    assert set(connected._band_list.names()) == {"red", "green", "blue", "nir"}
 
 
 def test_unchecking_every_band_blocks_loading(connected) -> None:
-    for row in range(connected._band_list.count()):
-        connected._band_list.item(row).setCheckState(Qt.CheckState.Unchecked)
+    for name in connected._band_list.names():
+        connected._band_list.set_checked(name, False)
     QgsApplication.processEvents()
     assert not connected._add_button.isEnabled()
     assert "at least one band" in connected._messages.toPlainText()
 
 
 def test_rechecking_a_band_re_enables_loading(connected) -> None:
-    for row in range(connected._band_list.count()):
-        connected._band_list.item(row).setCheckState(Qt.CheckState.Unchecked)
-    connected._band_list.item(0).setCheckState(Qt.CheckState.Checked)
+    for name in connected._band_list.names():
+        connected._band_list.set_checked(name, False)
+    connected._band_list.set_checked(connected._band_list.names()[0])
     QgsApplication.processEvents()
     assert connected._add_button.isEnabled()
 
@@ -582,13 +574,8 @@ def test_add_emits_one_composite_when_splitting_is_off(connected) -> None:
 
 def test_ticking_one_variable_emits_one_uri_either_way(connected) -> None:
     """A single-variable load must not depend on the checkbox."""
-    for row in range(connected._band_list.count()):
-        item = connected._band_list.item(row)
-        item.setCheckState(
-            Qt.CheckState.Checked
-            if item.data(Qt.ItemDataRole.UserRole) == "red"
-            else Qt.CheckState.Unchecked
-        )
+    for name in connected._band_list.names():
+        connected._band_list.set_checked(name, name == "red")
     QgsApplication.processEvents()
     for split in (True, False):
         emitted: list[tuple] = []
@@ -610,8 +597,8 @@ def test_the_band_hint_follows_the_checkbox(connected) -> None:
 
 def test_mixed_dtypes_only_warn_for_a_composite(connected) -> None:
     """Splitting makes the mixed-dtype warning meaningless, so it must not show."""
-    for row in range(connected._band_list.count()):
-        connected._band_list.item(row).setCheckState(Qt.CheckState.Checked)
+    for name in connected._band_list.names():
+        connected._band_list.set_checked(name)
     connected._split_check.setChecked(False)
     QgsApplication.processEvents()
     composite_text = connected._messages.toPlainText()
@@ -625,11 +612,24 @@ def test_mixed_dtypes_only_warn_for_a_composite(connected) -> None:
 def test_add_does_nothing_while_invalid(connected) -> None:
     emitted: list[tuple] = []
     connected.layersRequested.connect(emitted.append)
-    for row in range(connected._band_list.count()):
-        connected._band_list.item(row).setCheckState(Qt.CheckState.Unchecked)
+    for name in connected._band_list.names():
+        connected._band_list.set_checked(name, False)
     QgsApplication.processEvents()
     connected._on_add()
     assert emitted == []
+
+
+def test_sorting_leaves_the_channel_order_alone(connected) -> None:
+    table = connected._band_list
+    before = table.checked()
+    table.header().sectionClicked.emit(0)
+    assert table.shown_names() == ("blue", "green", "nir", "red")
+    assert table.checked() == before
+    assert connected.build_uri().bands == before
+    table.header().sectionClicked.emit(0)
+    assert table.shown_names() == ("red", "nir", "green", "blue")
+    table.header().sectionClicked.emit(0)
+    assert table.shown_names() == table.names()
 
 
 # ------------------------------------------------------------------- preview
@@ -728,16 +728,9 @@ def test_to_image_handles_a_constant_band(qgis_app) -> None:
 # ------------------------------------------------------------------- search
 def test_typing_narrows_the_variable_list(connected) -> None:
     connected._search.setText("ni")
-    visible = [
-        connected._band_list.item(i).data(Qt.ItemDataRole.UserRole)
-        for i in range(connected._band_list.count())
-        if not connected._band_list.item(i).isHidden()
-    ]
-    assert visible == ["nir"]
+    assert connected._band_list.shown_names() == ("nir",)
     connected._search.setText("")
-    assert not any(
-        connected._band_list.item(i).isHidden() for i in range(connected._band_list.count())
-    )
+    assert len(connected._band_list.shown_names()) == len(connected._band_list.names())
 
 
 def test_picking_a_variable_ticks_it(connected) -> None:
@@ -765,13 +758,8 @@ def test_the_search_follows_the_dataset(connected) -> None:
 
 def test_the_add_button_says_how_many_layers(connected) -> None:
     def tick(*names):
-        for i in range(connected._band_list.count()):
-            item = connected._band_list.item(i)
-            item.setCheckState(
-                Qt.CheckState.Checked
-                if item.data(Qt.ItemDataRole.UserRole) in names
-                else Qt.CheckState.Unchecked
-            )
+        for name in connected._band_list.names():
+            connected._band_list.set_checked(name, name in names)
 
     connected._split_check.setChecked(True)
     tick("red")

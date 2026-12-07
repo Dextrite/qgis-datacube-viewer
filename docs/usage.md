@@ -70,9 +70,12 @@ them, and the colour range fitted to the whole cube is fitted to them (see
 
 ## Variables not present at every level
 
-A variable does not have to exist at every level of a multiscale pyramid. Variables
-that begin at a coarser level are listed with their available levels and can be
-selected like any other: when loaded on their own (or with **One layer per
+A variable does not have to exist at every level of a multiscale pyramid. When some
+do not, the dialog's list of variables shows which levels have each one, either as a
+column per level or as one column of dots (**Settings → Options → Datacube Viewer →
+Pyramid levels**). A click on a column header sorts by it, a second click reverses it
+and a third returns to the channel order; sorting never changes which variable is R,
+G or B. Variables that begin at a coarser level can be selected like any other: when loaded on their own (or with **One layer per
 variable** ticked), each layer uses the pyramid levels that carry it, starting at
 its own finest level.
 

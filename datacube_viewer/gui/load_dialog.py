@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from qgis.core import QgsCoordinateReferenceSystem, QgsRectangle, QgsSettings
+from qgis.core import QgsCoordinateReferenceSystem, QgsRectangle, QgsSettings, QgsUnitTypes
 from qgis.gui import QgsCheckableComboBox, QgsExtentGroupBox, QgsProjectionSelectionWidget
 from qgis.PyQt.QtCore import Qt, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import QBrush, QGuiApplication, QPalette, QPixmap
@@ -34,8 +34,6 @@ from qgis.PyQt.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMenu,
     QPlainTextEdit,
     QPushButton,
@@ -46,6 +44,7 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 
+from .. import settings
 from ..core import (
     BBox,
     DatacubeError,
@@ -66,6 +65,7 @@ from ..core.reader import RESAMPLING_METHODS, DatasetReader
 from ..core.search import SearchEntry, axis_entries, filter_matches, variable_entry
 from ..layeruri import LEVEL_STRATEGIES, LayerUri, per_variable
 from ..selection import can_load, summarise, validate
+from .band_table import BandTable
 from .cube_slider import CubeRangeSlider
 from .preview import PreviewResult, render_thumbnail
 from .search import FuzzySearchBox
@@ -512,12 +512,8 @@ class DatacubeLoadDialog(QDialog):
         self._search.textChanged.connect(self._filter_bands)
         self._search.picked.connect(self._on_search_picked)
         layout.addWidget(self._search)
-        self._band_list = QListWidget()
-        self._band_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
-        self._band_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
-        self._band_list.setDefaultDropAction(Qt.DropAction.MoveAction)
-        self._band_list.itemChanged.connect(lambda _: self._refresh())
-        self._band_list.model().rowsMoved.connect(lambda *_: self._refresh())
+        self._band_list = BandTable()
+        self._band_list.selectionEdited.connect(self._refresh)
         layout.addWidget(self._band_list)
 
         self._split_check = QCheckBox("One layer per variable")
@@ -549,10 +545,11 @@ class DatacubeLoadDialog(QDialog):
 
     def _update_band_hint(self) -> None:
         """The drag-to-reorder hint only means something for a composite."""
+        self._band_list.set_composite(not self._split_check.isChecked())
         self._band_hint.setText(
             "Tick the variables to load. Each becomes a separate layer."
             if self._split_check.isChecked()
-            else "Drag to reorder — the order sets the R/G/B channels."
+            else "Drag to reorder — the order sets the R/G/B channels. Sorting does not."
         )
 
     def _build_render_group(self) -> QGroupBox:
@@ -977,6 +974,11 @@ class DatacubeLoadDialog(QDialog):
         if pending is not None and pending.bbox is not None:
             self._set_crop(pending.bbox)
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # The setting may have changed since the table was filled.
+        self._band_list.set_levels_view(settings.band_levels_view())
+
     def _on_dataset_changed(self) -> None:
         if self._loading or self._store is None:
             return
@@ -991,7 +993,7 @@ class DatacubeLoadDialog(QDialog):
         dataset = self._dataset
         self._loading = True
         try:
-            self._band_list.clear()
+            self._band_list.populate(None)
             for picker in self._axis_pickers.values():
                 self._render_form.removeRow(picker)
             self._axis_pickers.clear()
@@ -1010,41 +1012,17 @@ class DatacubeLoadDialog(QDialog):
             # RGB store) — the list order *is* the channel order, so listing them in
             # the store's arbitrary Zarr order would silently scramble the composite.
             default_bands = choose_bands(dataset)
-            everywhere = set(dataset.variable_names)
             ordered = list(default_bands) + [
                 name for name in dataset.all_variable_names if name not in default_bands
             ]
-            for name in ordered:
-                levels = dataset.levels_with_variable(name)
-                info = levels[0].variables[name] if levels else None
-                partial = name not in everywhere
-                # Show where a partial-level band starts, or its levels when finest is included.
-                if partial and levels:
-                    suffix = (
-                        f"   (from {levels[0].name})"
-                        if levels[0].name != dataset.base.name
-                        else f"   ({', '.join(level.name for level in levels)})"
-                    )
-                else:
-                    suffix = ""
-                item = QListWidgetItem(f"{name}   [{info.dtype if info else '?'}]{suffix}")
-                item.setData(Qt.ItemDataRole.UserRole, name)
-                item.setFlags(
-                    item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled
-                )
-                item.setCheckState(
-                    Qt.CheckState.Checked if name in default_bands else Qt.CheckState.Unchecked
-                )
-                tip = info.long_name if info is not None and info.long_name != name else ""
-                if partial and levels:
-                    tip = (f"{tip}\n" if tip else "") + (
-                        "Not at every level; loads over "
-                        + ", ".join(level.name for level in levels)
-                        + "."
-                    )
-                if tip:
-                    item.setToolTip(tip)
-                self._band_list.addItem(item)
+            crs = self._crop_crs()
+            self._band_list.populate(
+                dataset,
+                ordered,
+                default_bands,
+                settings.band_levels_view(),
+                QgsUnitTypes.toAbbreviatedString(crs.mapUnits()) if crs.isValid() else "",
+            )
 
             for axis in dataset.axes:
                 picker = _AxisPicker(axis, self)
@@ -1191,15 +1169,11 @@ class DatacubeLoadDialog(QDialog):
     def _filter_bands(self, query: str) -> None:
         """Hide the variables that do not match. Hidden ones keep their tick."""
 
-        def text(item: QListWidgetItem) -> str:
-            name = str(item.data(Qt.ItemDataRole.UserRole))
+        def text(name: str) -> str:
             info = self._dataset.variable_info(name) if self._dataset is not None else None
             return f"{name} {info.long_name}" if info is not None else name
 
-        items = [self._band_list.item(row) for row in range(self._band_list.count())]
-        kept = {id(item) for item in filter_matches(query, items, text)}
-        for item in items:
-            item.setHidden(id(item) not in kept)
+        self._band_list.show_only(filter_matches(query, list(self._band_list.names()), text))
 
     def _on_search_picked(self, entry: SearchEntry) -> None:
         if entry.kind == "axis":
@@ -1207,13 +1181,9 @@ class DatacubeLoadDialog(QDialog):
             if picker is not None:
                 picker.set_value(entry.index)
             return
-        for row in range(self._band_list.count()):
-            item = self._band_list.item(row)
-            if item.data(Qt.ItemDataRole.UserRole) == entry.name:
-                item.setCheckState(Qt.CheckState.Checked)
-                self._band_list.setCurrentItem(item)
-                self._band_list.scrollToItem(item)
-                return
+        if entry.name in self._band_list.names():
+            self._band_list.set_checked(entry.name)
+            self._band_list.reveal(entry.name)
 
     def _on_crs_changed(self) -> None:
         if self._dataset is not None and self._crop_crs().isValid() and not self._loading:
@@ -1246,12 +1216,7 @@ class DatacubeLoadDialog(QDialog):
         return crs.authid() or crs.toWkt()
 
     def _checked_bands(self) -> tuple[str, ...]:
-        names = []
-        for row in range(self._band_list.count()):
-            item = self._band_list.item(row)
-            if item.checkState() == Qt.CheckState.Checked:
-                names.append(str(item.data(Qt.ItemDataRole.UserRole)))
-        return tuple(names)
+        return self._band_list.checked()
 
     def build_uri(self) -> LayerUri:
         """Current widget state as a :class:`LayerUri`. Public for tests."""

@@ -49,6 +49,21 @@ def set_layer_expansion(mode: str) -> None:
     QgsSettings().setValue(LAYER_EXPANSION_KEY, mode)
 
 
+# ----------------------------------------------------------------- load dialog
+#: How the load dialog's table shows which pyramid levels have a variable: "columns"
+#: (one column per level) or "strip" (one column with a dot per level).
+BAND_LEVELS_VIEW_KEY = f"{_PREFIX}/load_dialog/band_levels_view"
+BAND_LEVELS_VIEWS = ("columns", "strip")
+
+
+def band_levels_view() -> str:
+    return _choice(BAND_LEVELS_VIEW_KEY, BAND_LEVELS_VIEWS, "columns")
+
+
+def set_band_levels_view(view: str) -> None:
+    QgsSettings().setValue(BAND_LEVELS_VIEW_KEY, view)
+
+
 # ----------------------------------------------------------------- plot series
 #: Which layers the map's right-click *Show Series* menu offers: "selected" (those
 #: selected in the Layers panel), "visible" (those drawn on the map) or "all"

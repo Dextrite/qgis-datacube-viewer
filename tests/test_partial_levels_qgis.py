@@ -14,7 +14,7 @@ import pytest
 pytest.importorskip("qgis.core")
 
 from qgis.core import QgsApplication, QgsPointXY
-from qgis.PyQt.QtCore import Qt, QThreadPool
+from qgis.PyQt.QtCore import QThreadPool
 
 from datacube_viewer.core import (
     MetadataError,
@@ -249,25 +249,24 @@ def test_load_dialog_lists_partial_band_as_selectable(qgis_app, mixed_uri: str) 
         dialog._connected_uri = mixed_uri
         dialog._uri_combo.setCurrentText(mixed_uri)
         dialog._on_store_ready(described)
-        items = {
-            dialog._band_list.item(i).data(Qt.ItemDataRole.UserRole): dialog._band_list.item(i)
-            for i in range(dialog._band_list.count())
-        }
-        assert PARTIAL in items
-        item = items[PARTIAL]
-        assert bool(item.flags() & Qt.ItemFlag.ItemIsUserCheckable)
-        assert "(from 1)" in item.text()
-        assert "1, 2" in item.toolTip()
+        table = dialog._band_list
+        assert PARTIAL in table.names()
+        row = table._item(PARTIAL)
+        levels = [lv.name for lv in dialog._dataset.levels]
+        has = [row.text(3 + i) == "\u25cf" for i in range(len(levels))]
+        assert has == [PARTIAL in lv.variables for lv in dialog._dataset.levels]
+        assert "1, 2" in row.toolTip(0)
+        table.set_levels_view("strip")
+        assert row.text(3) == "".join("\u25cf" if flag else "\u25cb" for flag in has)
+        table.set_levels_view("columns")
         searched = {e.name for e in dialog._search._entries if e.kind == "variable"}
         assert PARTIAL in searched
 
         # Unticking "One layer per variable" and picking green + nir allows loading
         # as a multi-band layer at their finest shared level (1), with a warning.
         dialog._split_check.setChecked(False)
-        for name, row_item in items.items():
-            row_item.setCheckState(
-                Qt.CheckState.Checked if name in ("green", PARTIAL) else Qt.CheckState.Unchecked
-            )
+        for name in table.names():
+            table.set_checked(name, name in ("green", PARTIAL))
         assert dialog._add_button.isEnabled()
         assert "level 1" in dialog._messages.toPlainText()
     finally:
