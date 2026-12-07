@@ -544,26 +544,27 @@ class DatasetInfo:
     def for_variables(self, names: Sequence[str]) -> DatasetInfo:
         """This dataset narrowed to the pyramid levels carrying all of ``names``.
 
-        All requested variables must start at the same finest level so a multi-band
-        layer never silently drops a variable's native resolution. Returns ``self``
-        unchanged when every level already carries ``names``, and raises
-        ``ValueError`` when any name is absent or they start at different levels.
+        ``self.levels`` is finest-first, so the returned dataset's base level is the
+        highest-resolution pyramid level shared by every variable in ``names``.
+        Returns ``self`` unchanged when every level already carries ``names``, and
+        raises ``ValueError`` when any name is absent everywhere or no level carries
+        all of them together.
         """
         wanted = tuple(dict.fromkeys(names))
         if not wanted:
             return self
-        first = {
-            name: carrying[0] for name in wanted if (carrying := self.levels_with_variable(name))
-        }
-        if len(first) < len(wanted):
-            missing = [name for name in wanted if name not in first]
+        missing = [name for name in wanted if not self.levels_with_variable(name)]
+        if missing:
             raise ValueError(f"No pyramid level of {self.path!r} has {', '.join(missing)}.")
-        if len({level.name for level in first.values()}) > 1:
-            detail = ", ".join(f"{name} ({level.name})" for name, level in first.items())
-            raise ValueError(
-                f"Variables start at different pyramid levels of {self.path!r}: {detail}."
-            )
         levels = tuple(lv for lv in self.levels if all(name in lv.variables for name in wanted))
+        if not levels:
+            detail = ", ".join(
+                f"{name} ({'/'.join(lv.name for lv in self.levels_with_variable(name))})"
+                for name in wanted
+            )
+            raise ValueError(
+                f"No pyramid level of {self.path!r} has all of {', '.join(wanted)}: {detail}."
+            )
         return self if len(levels) == len(self.levels) else replace(self, levels=levels)
 
     @property

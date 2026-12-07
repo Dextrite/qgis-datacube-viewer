@@ -73,10 +73,49 @@ def test_a_same_resolution_partial_composite_loads(mixed_uri: str) -> None:
     assert [level.name for level in view.dataset.levels] == ["1", "2"]
 
 
-def test_a_mixed_resolution_composite_is_refused_by_context(mixed_uri: str) -> None:
-    """Provider context and selection validation enforce the same composite rule."""
-    with pytest.raises(NoSuchVariableError, match="different pyramid levels"):
-        LayerContext(_uri(mixed_uri, bands=("red", PARTIAL)))
+def test_a_mixed_resolution_composite_resolves_to_finest_shared_level(mixed_uri: str) -> None:
+    """Mixing a full-pyramid band and a coarser band resolves 'auto' to the finest shared level."""
+    opened = LayerContext(_uri(mixed_uri, bands=("green", PARTIAL)))
+    view = opened.view()
+    assert view.bands == ("green", PARTIAL)
+    assert [level.name for level in view.dataset.levels] == ["1", "2"]
+    assert view.dataset.base.xres == pytest.approx(40.0)
+
+    # Auto strategy uses level 1 when zoomed in (even past level 1) and level 2 when zoomed out.
+    for width, expected in ((50, "1"), (25, "1"), (6, "2")):
+        result = view.reader.read(
+            ReadRequest(
+                bounds=view.dataset.bbox,
+                width=width,
+                height=width,
+                variables=("green", PARTIAL),
+                indices={"time": 1},
+                resampling="nearest",
+                strategy="auto",
+            )
+        )
+        assert result.level.name == expected
+        assert result.mask.any()
+
+    reopened = LayerContext.from_uri(opened.uri.encode()).view()
+    assert [level.name for level in reopened.dataset.levels] == ["1", "2"]
+    assert reopened.bands == ("green", PARTIAL)
+
+
+def test_a_disjoint_level_composite_is_refused_by_context(tmp_path) -> None:
+    """Bands sharing no pyramid level at all still fail cleanly in LayerContext."""
+    zarr = pytest.importorskip("zarr")
+    store_dir = tmp_path / "disjoint"
+    uri_path = build_mixed_store(store_dir)
+    root = zarr.open_group(uri_path, mode="r+")
+    root["mix/0"].create_array(
+        "pan",
+        shape=root["mix/0/red"].shape,
+        dtype="uint8",
+        dimension_names=("time", "y", "x"),
+    )
+    with pytest.raises(NoSuchVariableError, match="has all of pan, nir"):
+        LayerContext(_uri(uri_path, bands=("pan", PARTIAL)))
 
 
 def test_pinning_an_unavailable_level_is_refused_by_context(qgis_app, mixed_uri: str) -> None:
@@ -96,6 +135,11 @@ def test_set_bands_rebinds_without_reopening_store(mixed_uri: str) -> None:
     assert context.handle is original_handle
     assert [lv.name for lv in context.dataset.levels] == ["1", "2"]
     assert context.view().bands == (PARTIAL,)
+
+    context.set_bands(("green", PARTIAL))
+    assert context.handle is original_handle
+    assert [lv.name for lv in context.dataset.levels] == ["1", "2"]
+    assert context.view().bands == ("green", PARTIAL)
 
     context.set_bands(("red",))
     assert context.handle is original_handle
@@ -165,6 +209,33 @@ def test_a_qgis_layer_of_the_partial_band_opens_at_its_own_resolution(
     assert ident.results()[1] is not None
 
 
+def test_a_qgis_mixed_resolution_composite_opens_at_finest_shared_level(
+    qgis_app, mixed_uri: str
+) -> None:
+    """A multi-band layer of bands at different resolutions opens at the finest shared level."""
+    layer = create_layer(
+        _uri(mixed_uri, bands=("green", PARTIAL), resampling="nearest"), name="mndwi"
+    )
+    assert layer.isValid()
+    assert layer.bandCount() == 2
+    provider = layer.dataProvider()
+    assert provider.xSize() == 25
+    assert provider.ySize() == 25
+
+    block1 = provider.block(1, layer.extent(), 25, 25)
+    block2 = provider.block(2, layer.extent(), 25, 25)
+    assert block1.isValid() and block2.isValid()
+    got1 = np.frombuffer(block1.data(), dtype=np.uint8).reshape(25, 25)
+    got2 = np.frombuffer(block2.data(), dtype=np.uint8).reshape(25, 25)
+    np.testing.assert_array_equal(got1, _pattern(25, 25, 23 + 1))
+    np.testing.assert_array_equal(got2, _pattern(25, 25, PARTIAL_OFFSET + 1))
+
+    center = layer.extent().center()
+    ident = provider.identify(QgsPointXY(center.x(), center.y()))
+    assert ident.results()[1] is not None
+    assert ident.results()[2] is not None
+
+
 def test_choose_bands_accepts_a_partial_name(store) -> None:
     assert choose_bands(store.dataset("mix"), (PARTIAL,)) == (PARTIAL,)
 
@@ -176,6 +247,7 @@ def test_load_dialog_lists_partial_band_as_selectable(qgis_app, mixed_uri: str) 
     try:
         dialog._handle = handle
         dialog._connected_uri = mixed_uri
+        dialog._uri_combo.setCurrentText(mixed_uri)
         dialog._on_store_ready(described)
         items = {
             dialog._band_list.item(i).data(Qt.ItemDataRole.UserRole): dialog._band_list.item(i)
@@ -188,6 +260,16 @@ def test_load_dialog_lists_partial_band_as_selectable(qgis_app, mixed_uri: str) 
         assert "1, 2" in item.toolTip()
         searched = {e.name for e in dialog._search._entries if e.kind == "variable"}
         assert PARTIAL in searched
+
+        # Unticking "One layer per variable" and picking green + nir allows loading
+        # as a multi-band layer at their finest shared level (1), with a warning.
+        dialog._split_check.setChecked(False)
+        for name, row_item in items.items():
+            row_item.setCheckState(
+                Qt.CheckState.Checked if name in ("green", PARTIAL) else Qt.CheckState.Unchecked
+            )
+        assert dialog._add_button.isEnabled()
+        assert "level 1" in dialog._messages.toPlainText()
     finally:
         dialog.close()
         QThreadPool.globalInstance().waitForDone(10_000)
@@ -221,6 +303,6 @@ def test_per_variable_all_bands_load_at_native_resolutions(qgis_app, mixed_uri: 
     layers = [create_layer(u, u.bands[0]) for u in per_variable(uri)]
     sizes = {layer.name(): layer.dataProvider().xSize() for layer in layers}
     assert all(layer.isValid() for layer in layers)
-    assert sizes["red"] == 50
+    assert sizes["red"] == 100
     assert sizes[PARTIAL] == 25
     assert sizes[PARTIAL_2] == 25

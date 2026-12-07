@@ -131,10 +131,12 @@ def _validate_bands(
         )
 
     present = [b for b in unique if b in anywhere]
-    # Reject composites whose bands start at different pyramid levels (same rule as LayerContext).
+    narrowed: DatasetInfo | None = None
+    # A composite needs at least one shared level; warn when mixing resolutions
+    # drops a band's finest level so the user knows which base level it will use.
     if combine and len(present) > 1:
         try:
-            dataset.for_variables(present)
+            narrowed = dataset.for_variables(present)
         except ValueError as exc:
             out.append(
                 Issue(
@@ -147,12 +149,26 @@ def _validate_bands(
                     ),
                 )
             )
+        else:
+            if any(dataset.levels_with_variable(b)[0].name != narrowed.base.name for b in present):
+                out.append(
+                    Issue(
+                        "warning",
+                        "bands",
+                        f"Bands have different native resolutions; the composite will use "
+                        f"level {narrowed.base.name} as its finest level.",
+                        hint=(
+                            "Tick 'One layer per variable' to keep each band at its own resolution."
+                        ),
+                    )
+                )
 
     # Only a composite can have a dtype problem. Once each variable is its own
     # layer they are stretched separately by definition, and warning about it would
     # be noise on the common load.
     if combine:
-        dtypes = {info.dtype for b in present if (info := dataset.variable_info(b)) is not None}
+        info_source = narrowed if narrowed is not None else dataset
+        dtypes = {info.dtype for b in present if (info := info_source.variable_info(b)) is not None}
         if len(dtypes) > 1:
             out.append(
                 Issue(
@@ -394,9 +410,10 @@ def validate(store: StoreInfo, uri: LayerUri, combine: bool = True) -> list[Issu
 
     ``combine`` says whether the selected variables are destined for one multi-band
     layer or for one layer each (see :func:`datacube_viewer.layeruri.per_variable`).
-    It decides whether a band that is not at every level is refused — a composite
-    needs its bands at one resolution — or accepted, each layer then getting the
-    levels that carry its band. It also gates the warnings specific to compositing.
+    A composite is narrowed to the pyramid levels shared by all its bands (refused
+    only when no level carries all of them, and warned when mixing resolutions drops
+    a band's finest level); separate layers each get every level carrying their own
+    band. ``combine`` also gates the warnings specific to compositing.
     """
     issues: list[Issue] = []
 

@@ -76,10 +76,11 @@ selected like any other: when loaded on their own (or with **One layer per
 variable** ticked), each layer uses the pyramid levels that carry it, starting at
 its own finest level.
 
-A multi-band layer requires all selected variables to start at the same finest
-level. Combining variables with the same native level builds a composite at that
-level; mixing variables that start at different levels is rejected rather than
-silently downsampling to the coarsest level.
+A multi-band layer uses the pyramid levels shared by all selected variables, so
+with **auto** pyramid selection it starts at the finest level they have in common
+(for example, combining a 10 m band and a 20 m band loads from the 20 m level
+downwards, with a warning in the dialog). Only combinations that share no pyramid
+level at all are rejected.
 
 ## Cropping to an extent
 

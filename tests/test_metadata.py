@@ -282,8 +282,6 @@ def test_time_axis_is_decoded_to_dates(store) -> None:
 )
 def test_axis_order_does_not_depend_on_listing_order(listed) -> None:
     """Icechunk lists members in hash order; the sliders must not swap between loads."""
-    from types import SimpleNamespace
-
     from datacube_viewer.core import VariableInfo
     from datacube_viewer.core.inspect import _axes_for
 
@@ -302,7 +300,7 @@ def test_axis_order_does_not_depend_on_listing_order(listed) -> None:
         "temperature": var("temperature", ("time", "y", "x")),
         "soil_moisture": var("soil_moisture", ("sensor", "time", "y", "x")),
     }
-    axes = _axes_for(SimpleNamespace(coords={}), {name: every[name] for name in listed})
+    axes = _axes_for({}, {name: every[name] for name in listed})
     assert [axis.name for axis in axes] == ["sensor", "time"]
 
 

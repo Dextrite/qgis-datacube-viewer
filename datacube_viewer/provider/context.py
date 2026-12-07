@@ -347,9 +347,9 @@ class LayerContext:
         ):
             raise error
 
-        # A band that exists only at some levels gets a pyramid made of the levels
-        # that have it, so the layer starts at the band's own finest level instead of
-        # claiming a resolution it cannot read. The crop then snaps to that base.
+        # Narrow to the pyramid levels carrying every selected band, so the layer
+        # starts at the finest level they share instead of claiming a resolution
+        # some band cannot read. The crop then snaps to that base.
         bands = choose_bands(dataset, uri.bands)
         try:
             dataset = dataset.for_variables(bands)

@@ -262,11 +262,33 @@ def test_for_variables_allows_same_resolution_partial_composite(memory_store: St
     assert {PARTIAL, PARTIAL_2}.issubset(comp.variable_names)
 
 
-def test_for_variables_refuses_mixed_native_resolutions(memory_store: StoreInfo) -> None:
+def test_for_variables_uses_finest_shared_level_for_mixed_resolutions(
+    memory_store: StoreInfo,
+) -> None:
     mix = memory_store.dataset("mix")
     assert mix is not None
-    with pytest.raises(ValueError, match="different pyramid levels"):
-        mix.for_variables(("red", PARTIAL))
+    # green (0, 1, 2) + nir (1, 2) -> finest shared level is 1.
+    pair = mix.for_variables(("green", PARTIAL))
+    assert [level.name for level in pair.levels] == ["1", "2"]
+    assert pair.base.xres == pytest.approx(40.0)
+    assert {"green", PARTIAL}.issubset(pair.variable_names)
+
+    # green (0, 1, 2) + nir (1, 2) + coastal (2) -> finest shared level is 2.
+    triple = mix.for_variables(("green", PARTIAL, "coastal"))
+    assert [level.name for level in triple.levels] == ["2"]
+    assert {"green", PARTIAL, "coastal"}.issubset(triple.variable_names)
+
+
+def test_for_variables_refuses_disjoint_levels() -> None:
+    store_disjoint = _memory_store(
+        level0_extra={"pan": _var("pan")},
+        level1_extra={PARTIAL: _var(PARTIAL)},
+        level2_extra={PARTIAL: _var(PARTIAL)},
+    )
+    mix = store_disjoint.dataset("mix")
+    assert mix is not None
+    with pytest.raises(ValueError, match="has all of pan, nir"):
+        mix.for_variables(("pan", PARTIAL))
 
 
 def test_for_variables_handles_empty_duplicate_and_non_contiguous_levels() -> None:
@@ -281,6 +303,7 @@ def test_for_variables_handles_empty_duplicate_and_non_contiguous_levels() -> No
     assert mix.for_variables(()) is mix
     assert [lv.name for lv in mix.for_variables((PARTIAL, PARTIAL)).levels] == ["1", "2"]
     assert [lv.name for lv in mix.for_variables(("gap",)).levels] == ["0", "2"]
+    assert [lv.name for lv in mix.for_variables(("gap", PARTIAL)).levels] == ["2"]
 
 
 def test_for_variables_keeps_every_level_a_complete_selection_covers(
@@ -329,12 +352,36 @@ def test_same_resolution_partial_composite_is_loadable_and_checks_dtypes() -> No
     assert any("mixed data types" in issue.message for issue in warnings(issues))
 
 
-def test_a_composite_of_different_native_levels_is_still_refused(memory_store: StoreInfo) -> None:
-    bands = ("red", PARTIAL)
-    issues = errors(validate(memory_store, _uri(memory_store.uri, bands=bands), combine=True))
-    assert any("start at different pyramid levels" in issue.message for issue in issues)
-    # The same selection split into one layer per variable is what the issue asked for.
-    assert can_load(validate(memory_store, _uri(memory_store.uri, bands=bands), combine=False))
+def test_a_mixed_resolution_composite_is_loadable_with_warning(memory_store: StoreInfo) -> None:
+    bands = ("green", PARTIAL)
+    combined = validate(memory_store, _uri(memory_store.uri, bands=bands), combine=True)
+    assert can_load(combined)
+    band_warnings = [i for i in warnings(combined) if i.field == "bands"]
+    assert any("level 1" in issue.message for issue in band_warnings)
+
+    triple = validate(
+        memory_store, _uri(memory_store.uri, bands=("green", PARTIAL, "coastal")), combine=True
+    )
+    assert can_load(triple)
+    assert any("level 2" in issue.message for issue in warnings(triple))
+
+    # Split into one layer per variable: each keeps its own native level, so no warning.
+    split = validate(memory_store, _uri(memory_store.uri, bands=bands), combine=False)
+    assert can_load(split)
+    assert not [i for i in warnings(split) if i.field == "bands"]
+
+
+def test_a_composite_with_no_shared_level_is_refused() -> None:
+    store_disjoint = _memory_store(
+        level0_extra={"pan": _var("pan")},
+        level1_extra={PARTIAL: _var(PARTIAL)},
+        level2_extra={PARTIAL: _var(PARTIAL)},
+    )
+    bands = ("pan", PARTIAL)
+    issues = errors(validate(store_disjoint, _uri(store_disjoint.uri, bands=bands), combine=True))
+    assert any("has all of pan, nir" in issue.message for issue in issues)
+    assert any("One layer per variable" in (issue.hint or "") for issue in issues)
+    assert can_load(validate(store_disjoint, _uri(store_disjoint.uri, bands=bands), combine=False))
 
 
 def test_pinning_a_level_the_band_lacks_names_only_the_missing_band(
@@ -352,6 +399,7 @@ def test_pinning_a_level_the_band_lacks_names_only_the_missing_band(
 
     uri = _uri(memory_store.uri, bands=bands, level_strategy="manual", level_name="1")
     assert can_load(validate(memory_store, uri, combine=False))
+    assert can_load(validate(memory_store, uri, combine=True))
 
 
 def test_pinning_a_level_still_errors_when_another_band_is_unknown(
@@ -412,6 +460,60 @@ def test_the_reader_finds_the_band_at_every_level_it_may_pick(mixed_uri: str) ->
     )
     np.testing.assert_array_equal(result.data[0], _pattern(25, 25, PARTIAL_OFFSET + 1))
     np.testing.assert_array_equal(result.data[1], _pattern(25, 25, PARTIAL_2_OFFSET + 1))
+
+
+def test_reader_reads_mixed_resolution_composite_from_finest_shared_level(mixed_uri: str) -> None:
+    handle = open_store(mixed_uri, RefSpec.branch("main"))
+    dataset = describe_store(handle).dataset("mix")
+    assert dataset is not None
+    dataset = dataset.for_variables(("green", PARTIAL))
+    assert [lv.name for lv in dataset.levels] == ["1", "2"]
+    reader = DatasetReader(handle, dataset)
+
+    # Even when requesting level 0's pixel grid (50x50), "auto" resolves to level 1
+    # (the highest-resolution level shared by green and nir).
+    zoomed_in = reader.read(
+        ReadRequest(
+            bounds=dataset.bbox,
+            width=50,
+            height=50,
+            variables=("green", PARTIAL),
+            indices={"time": 1},
+            resampling="nearest",
+            strategy="auto",
+        )
+    )
+    assert zoomed_in.level.name == "1"
+    assert zoomed_in.mask.all()
+
+    at_base = reader.read(
+        ReadRequest(
+            bounds=dataset.bbox,
+            width=25,
+            height=25,
+            variables=("green", PARTIAL),
+            indices={"time": 1},
+            resampling="nearest",
+            strategy="auto",
+        )
+    )
+    assert at_base.level.name == "1"
+    np.testing.assert_array_equal(at_base.data[0], _pattern(25, 25, 23 + 1))
+    np.testing.assert_array_equal(at_base.data[1], _pattern(25, 25, PARTIAL_OFFSET + 1))
+
+    zoomed_out = reader.read(
+        ReadRequest(
+            bounds=dataset.bbox,
+            width=6,
+            height=6,
+            variables=("green", PARTIAL),
+            indices={"time": 1},
+            resampling="nearest",
+            strategy="auto",
+        )
+    )
+    assert zoomed_out.level.name == "2"
+    assert zoomed_out.mask.any()
 
 
 def test_axes_unique_to_coarser_level_variables_are_discovered(tmp_path: Path) -> None:
