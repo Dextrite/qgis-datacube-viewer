@@ -1110,22 +1110,47 @@ class DatacubeLoadDialog(QDialog):
         snapped = dataset.snap(BBox(*bbox))
         return dataset.cropped(snapped) if snapped is not None else None
 
+    def _layer_selections(self) -> list[tuple[str, ...]]:
+        """The variables of each layer that Add would make from the ticked ones."""
+        bands = self._checked_bands()
+        if self._split_check.isChecked():
+            return [(name,) for name in bands] or [()]
+        return [bands]
+
     def _update_crop_note(self) -> None:
+        """What the crop keeps, on the grid each layer will be built on.
+
+        Layers whose variables start at different pyramid levels snap to different
+        pixels, so there is one line for each such grid.
+        """
         dataset = self._dataset
         bbox = self._crop_bbox()
         if dataset is None or bbox is None:
             self._crop_note.setText("")
             return
-        cropped = self._cropped_dataset(bbox)
-        if cropped is None:
-            self._crop_note.setText("The extent does not overlap the dataset.")
-            return
-        base, whole = cropped.base, dataset.base
-        self._crop_note.setText(
-            f"{base.width} × {base.height} pixels of {whole.width} × {whole.height} "
-            f"at the finest level ({cropped.bbox.xmin:.1f}, {cropped.bbox.ymin:.1f} → "
-            f"{cropped.bbox.xmax:.1f}, {cropped.bbox.ymax:.1f})"
-        )
+        grids: dict[str, tuple[DatasetInfo, list[str]]] = {}
+        for bands in self._layer_selections():
+            try:
+                layer = dataset.for_variables(bands)
+            except ValueError:  # no level has them all; validation says so
+                continue
+            grids.setdefault(layer.base.name, (layer, []))[1].extend(bands)
+        lines = []
+        for layer, bands in grids.values():
+            snapped = layer.snap(BBox(*bbox))
+            if snapped is None:
+                self._crop_note.setText("The extent does not overlap the dataset.")
+                return
+            cropped = layer.cropped(snapped)
+            base, whole = cropped.base, layer.base
+            level = "the finest level" if base.name == dataset.base.name else f"level {base.name}"
+            line = (
+                f"{base.width} × {base.height} pixels of {whole.width} × {whole.height} "
+                f"at {level} ({cropped.bbox.xmin:.1f}, {cropped.bbox.ymin:.1f} → "
+                f"{cropped.bbox.xmax:.1f}, {cropped.bbox.ymax:.1f})"
+            )
+            lines.append(f"{', '.join(bands)}: {line}" if len(grids) > 1 else line)
+        self._crop_note.setText("\n".join(lines))
 
     def _retitle_crop(self, *_args) -> None:
         """QGIS appends "(current: ...)" to the title, in the user's language; ours is not."""
@@ -1134,7 +1159,6 @@ class DatacubeLoadDialog(QDialog):
     def _on_crop_changed(self, *_args) -> None:
         if self._loading:
             return
-        self._update_crop_note()
         self._refresh()
 
     def _set_crop(self, bbox: tuple[float, float, float, float]) -> None:
@@ -1252,6 +1276,7 @@ class DatacubeLoadDialog(QDialog):
             self._set_can_add(False)
             return
 
+        self._update_crop_note()
         uri = self.build_uri()
         issues = validate(self._store, uri, combine=not self._split_check.isChecked())
         ok = can_load(issues)

@@ -17,6 +17,7 @@ from qgis.core import QgsApplication, QgsPointXY
 from qgis.PyQt.QtCore import QThreadPool
 
 from datacube_viewer.core import (
+    BBox,
     MetadataError,
     NoSuchVariableError,
     ReadRequest,
@@ -269,6 +270,25 @@ def test_load_dialog_lists_partial_band_as_selectable(qgis_app, mixed_uri: str) 
             table.set_checked(name, name in ("green", PARTIAL))
         assert dialog._add_button.isEnabled()
         assert "level 1" in dialog._messages.toPlainText()
+
+        # The crop note counts pixels on the grid each layer is built on, and
+        # follows the ticks and the checkbox without the extent being touched.
+        box = dialog._dataset.bbox
+        dialog._set_crop((box.xmin, box.ymin, (box.xmin + box.xmax) / 2, box.ymax))
+
+        def size(*names):
+            layer = dialog._dataset.for_variables(names)
+            base = layer.cropped(layer.snap(BBox(*dialog._crop_bbox()))).base
+            return f"{base.width} × {base.height} pixels"
+
+        note = dialog._crop_note.text
+        assert note().startswith(size("green", PARTIAL))
+        assert "at level 1" in note()
+        dialog._split_check.setChecked(True)
+        assert f"green: {size('green')}" in note()
+        assert f"{PARTIAL}: {size(PARTIAL)}" in note()
+        table.set_checked("green", False)
+        assert note().startswith(size(PARTIAL))
     finally:
         dialog.close()
         QThreadPool.globalInstance().waitForDone(10_000)
