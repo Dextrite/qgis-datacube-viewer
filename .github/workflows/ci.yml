@@ -125,9 +125,12 @@ jobs:
       # `git describe` is unavailable on a shallow checkout, so the sha is passed in.
       # That keeps an untagged artifact traceable without it looking like a release.
       - run: python scripts/build_plugin.py --version "0.0.0+${GITHUB_SHA::7}"
+      # An artifact name cannot hold a slash, which ref_name has on a pull request
+      # ("35/merge") and on a branch such as "fix/thing".
+      - run: echo "ARTIFACT_REF=${GITHUB_REF_NAME//\//-}" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
-          name: datacube_viewer-${{ github.ref_name }}
+          name: datacube_viewer-${{ env.ARTIFACT_REF }}
           path: build/*.zip
           retention-days: 28
 
